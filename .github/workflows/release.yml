@@ -1,6 +1,6 @@
-# Release workflow: builds maximum-compression (--profile dist, fat LTO) Windows binaries,
-# validates and packages Dual-Scope MSI 5.0 + Inno Setup 6 EXE installers, and publishes
-# a GitHub Release on version tags (v*).
+# Multi-platform release workflow: builds maximum-compression (--profile dist, fat LTO)
+# binaries for Windows x64 (MSI 5.0 + Inno Setup 6 EXE + portable ZIP), Linux (x64 + arm64),
+# and macOS (arm64 + x64), and publishes a unified GitHub Release on version tags (v*).
 name: release
 
 on:
@@ -28,18 +28,18 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  windows-release:
-    name: Build and publish Windows x64 release
+  windows-x64:
+    name: Build Windows x64 release
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install Rust toolchain (rust-toolchain.toml)
         run: rustup toolchain install
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: windows-x64-dist
+          key: release-windows-x64
 
       - name: Select build profile and release counter
         id: cfg
@@ -48,11 +48,9 @@ jobs:
           $profile = if ("${{ inputs.profile }}" -ne "") { "${{ inputs.profile }}" } else { "dist" }
           $relNum = if ("${{ inputs.release_number }}" -ne "") { "${{ inputs.release_number }}" } else { "1" }
           $binDir = if ($profile -eq "dist") { "target\dist" } else { "target\release" }
-          $cargoFlag = if ($profile -eq "dist") { "--profile dist" } else { "--release" }
           "profile=$profile" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "release_number=$relNum" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "bin_dir=$binDir" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          "cargo_flag=$cargoFlag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       - name: Build Ecclesia Tube binaries (${{ steps.cfg.outputs.profile }})
         shell: powershell
@@ -93,38 +91,115 @@ jobs:
           & $iscc "/DReleaseDate=$date" "/DBinDir=$relBin" "/DOutDir=..\..\dist" "platforms\windows\ecclesiatube.iss"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Package portable ZIP and SHA-256 checksums
+      - name: Package portable ZIP
         shell: powershell
         run: |
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "(\d+\.\d+\.\d+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
           $date = Get-Date -Format 'yyyy-MM-dd'
           $zipPath = "dist\EcclesiaTube-v$version-$date-win-x64-portable.zip"
           Compress-Archive -Path "${{ steps.cfg.outputs.bin_dir }}\ecclesiatube.exe", "${{ steps.cfg.outputs.bin_dir }}\ecclesiatube-cli.exe", "LICENSE", "THIRD_PARTY_NOTICES.md" -DestinationPath $zipPath -Force
-          $files = Get-ChildItem dist -File | Where-Object { $_.Extension -in @('.msi', '.exe', '.zip') } | Sort-Object Name
-          $lines = foreach ($f in $files) {
-            $hash = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-            "$hash  $($f.Name)"
-          }
-          $lines | Set-Content -Path dist\SHA256SUMS.txt -Encoding ascii
-          Get-Content dist\SHA256SUMS.txt
 
-      - name: Upload release artifacts
+      - name: Upload Windows release assets
         uses: actions/upload-artifact@v4
         with:
-          name: EcclesiaTube-windows-x64-release
+          name: release-windows-x64
           path: |
             dist/*.msi
             dist/*.exe
             dist/*.zip
-            dist/SHA256SUMS.txt
+          retention-days: 30
+
+  unix-release:
+    name: Build ${{ matrix.name }} release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x64
+            runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - name: linux-arm64
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - name: macos-arm64
+            runner: macos-15
+            target: aarch64-apple-darwin
+          - name: macos-x64
+            runner: macos-15-intel
+            target: x86_64-apple-darwin
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Rust toolchain and target
+        run: |
+          rustup toolchain install
+          rustup target add ${{ matrix.target }}
+
+      - name: Linux system libraries
+        if: contains(matrix.target, 'linux-gnu')
+        run: >-
+          sudo apt-get update && sudo apt-get install -y libfontconfig1-dev libssl-dev libgtk-4-dev
+          libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libdbus-1-dev lld
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+
+      - name: Build and archive (${{ matrix.name }})
+        run: |
+          profile="${{ inputs.profile || 'dist' }}"
+          if [[ "$profile" == "dist" ]]; then
+            cargo build --profile dist --locked --bin ecclesiatube --bin ecclesiatube-cli --target ${{ matrix.target }}
+            bin_dir="target/${{ matrix.target }}/dist"
+          else
+            cargo build --release --locked --bin ecclesiatube --bin ecclesiatube-cli --target ${{ matrix.target }}
+            bin_dir="target/${{ matrix.target }}/release"
+          fi
+          version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)
+          archive="EcclesiaTube-v$version-$(date +%Y-%m-%d)-${{ matrix.name }}"
+          mkdir -p "dist/$archive"
+          cp "$bin_dir/ecclesiatube" "$bin_dir/ecclesiatube-cli" LICENSE THIRD_PARTY_NOTICES.md "dist/$archive/"
+          tar -C dist -czf "dist/$archive.tar.gz" "$archive"
+
+      - name: Upload ${{ matrix.name }} release asset
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.name }}
+          path: dist/*.tar.gz
+          retention-days: 30
+
+  publish:
+    name: Generate checksums and publish GitHub Release
+    needs: [windows-x64, unix-release]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd release-assets
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload combined release bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: EcclesiaTube-all-platforms-release
+          path: release-assets/*
           retention-days: 30
 
       - name: Publish GitHub Release (tags only)
         if: startsWith(github.ref, 'refs/tags/v')
-        shell: powershell
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $tag = "${{ github.ref_name }}"
-          $assets = Get-ChildItem dist -File | ForEach-Object { $_.FullName }
-          gh release create $tag @assets --title "Ecclesia Tube $tag" --generate-notes
+          gh release create "${{ github.ref_name }}" release-assets/* \
+            --title "Ecclesia Tube ${{ github.ref_name }}" \
+            --generate-notes

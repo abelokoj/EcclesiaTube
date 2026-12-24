@@ -1027,9 +1027,48 @@ mod tests {
             let mut recorded = Vec::new();
             for _ in 0..2 {
                 let (mut s, _) = listener.accept().expect("accept");
+                let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                let mut raw = Vec::with_capacity(2048);
                 let mut buf = [0u8; 4096];
-                let n = std::io::Read::read(&mut s, &mut buf).expect("read");
-                let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let mut header_end: Option<usize> = None;
+                let mut content_len: usize = 0;
+                loop {
+                    match std::io::Read::read(&mut s, &mut buf) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            raw.extend_from_slice(&buf[..n]);
+                            if header_end.is_none()
+                                && let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n")
+                            {
+                                let end = pos + 4;
+                                header_end = Some(end);
+                                let headers = String::from_utf8_lossy(&raw[..end]);
+                                for line in headers.lines() {
+                                    if let Some((k, v)) = line.split_once(':')
+                                        && k.trim().eq_ignore_ascii_case("content-length")
+                                    {
+                                        content_len = v.trim().parse::<usize>().unwrap_or(0);
+                                    }
+                                }
+                            }
+                            if let Some(end) = header_end
+                                && raw.len() >= end + content_len
+                            {
+                                break;
+                            }
+                        }
+                        Err(e)
+                            if matches!(
+                                e.kind(),
+                                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                            ) =>
+                        {
+                            break;
+                        }
+                        Err(e) => panic!("read: {e}"),
+                    }
+                }
+                let req = String::from_utf8_lossy(&raw).into_owned();
                 let first_line = req.lines().next().unwrap_or("").to_owned();
                 let body = if first_line.starts_with("POST /api/skipSegments") {
                     r#"[{"UUID":"new-uuid-42"}]"#.to_owned()
@@ -1042,6 +1081,8 @@ mod tests {
                     body.len()
                 );
                 let _ = std::io::Write::write_all(&mut s, resp.as_bytes());
+                let _ = std::io::Write::flush(&mut s);
+                let _ = s.shutdown(std::net::Shutdown::Write);
             }
             recorded
         });

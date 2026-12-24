@@ -24,6 +24,9 @@ fn main() -> impl std::process::Termination {
         }
     }
 
+    #[cfg(not(target_os = "windows"))]
+    let _ = force_new_window;
+
     platform::set_ui_sets(vec![nsh_base::registry(), ecclesia_tube_app::registry()]);
 
     #[cfg(target_os = "windows")]

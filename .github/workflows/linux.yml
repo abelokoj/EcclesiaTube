@@ -1,0 +1,34 @@
+# Linux x64 and arm64 build, test, and desktop archive workflow.
+name: linux
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  x64:
+    uses: ./.github/workflows/build.yml
+    with:
+      name: linux-x64
+      runner: ubuntu-24.04
+      target: x86_64-unknown-linux-gnu
+      test: true
+      package: true
+
+  arm64:
+    uses: ./.github/workflows/build.yml
+    with:
+      name: linux-arm64
+      runner: ubuntu-24.04-arm
+      target: aarch64-unknown-linux-gnu
+      test: true
+      package: true

@@ -1,6 +1,5 @@
-# Continuous integration: formatting, locale parity, forensic audit, clippy, tests,
-# and Windows release binary + installer artifacts.
-name: ci
+# Windows build, formatting, locale/forensic audits, clippy, tests, and Dual-Scope MSI + Inno Setup installers.
+name: windows
 
 on:
   push:
@@ -12,59 +11,35 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: windows-${{ github.ref }}
   cancel-in-progress: true
-
-env:
-  CARGO_TERM_COLOR: always
-  # Keep full file:line backtraces while fitting linking comfortably inside CI runner RAM.
-  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
   checks:
     name: fmt, locales, and forensic audit
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install
+      - run: cargo fmt --all -- --check
+      - run: cargo xtask locales
+      - run: cargo xtask forensic
 
-      - name: Install Rust toolchain (rust-toolchain.toml)
-        run: rustup toolchain install
+  x64:
+    uses: ./.github/workflows/build.yml
+    with:
+      name: windows-x64
+      runner: windows-latest
+      target: x86_64-pc-windows-msvc
+      test: true
+      clippy: true
 
-      - name: Check formatting
-        run: cargo fmt --all -- --check
-
-      - name: Check 1:1 EN/AR locale parity
-        run: cargo xtask locales
-
-      - name: Run forensic zero-leak audit
-        run: cargo xtask forensic
-
-  windows-x64:
-    name: windows-x64 clippy and tests
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install Rust toolchain (rust-toolchain.toml)
-        run: rustup toolchain install
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: windows-x64-dev
-
-      - name: Clippy (-D warnings)
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-
-      - name: Test workspace
-        run: cargo test --workspace --locked --no-fail-fast
-
-  windows-package:
-    name: windows-x64 release binary and installers
+  installers:
+    name: release installers (windows-x64)
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-    needs: [checks, windows-x64]
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install Rust toolchain (rust-toolchain.toml)
         run: rustup toolchain install
@@ -133,3 +108,12 @@ jobs:
             target/release/ecclesiatube.exe
             target/release/ecclesiatube-cli.exe
           retention-days: 14
+
+  arm64:
+    if: github.event_name == 'workflow_dispatch'
+    uses: ./.github/workflows/build.yml
+    with:
+      name: windows-arm64
+      runner: windows-11-arm
+      target: aarch64-pc-windows-msvc
+      test: true

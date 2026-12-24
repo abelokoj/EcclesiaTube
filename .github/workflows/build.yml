@@ -1,0 +1,95 @@
+# Reusable workspace build, lint, test, and desktop archive job called by platform workflows.
+name: build
+
+on:
+  workflow_call:
+    inputs:
+      name:
+        description: Job name shown in the checks list
+        type: string
+        required: true
+      runner:
+        description: GitHub-hosted runner image
+        type: string
+        required: true
+      target:
+        description: Rust target triple
+        type: string
+        required: true
+      test:
+        description: Run workspace tests on runners that can execute the target
+        type: boolean
+        default: false
+      clippy:
+        description: Run clippy with warnings as errors
+        type: boolean
+        default: false
+      package:
+        description: Build the release binaries and upload a tar.gz artifact
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # Line tables keep full file:line backtraces while fitting linking inside CI runner RAM.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  build:
+    name: ${{ inputs.name }}
+    runs-on: ${{ inputs.runner }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Rust toolchain (rust-toolchain.toml) and target
+        run: |
+          rustup toolchain install
+          rustup target add ${{ inputs.target }}
+
+      - name: Linux system libraries
+        if: contains(inputs.target, 'linux-gnu')
+        run: >-
+          sudo apt-get update && sudo apt-get install -y libfontconfig1-dev libssl-dev libgtk-4-dev
+          libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libdbus-1-dev lld
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ inputs.target }}
+
+      - name: Clippy
+        if: inputs.clippy
+        run: cargo clippy --workspace --all-targets --locked --target ${{ inputs.target }} -- -D warnings
+
+      - name: Build
+        run: cargo build --workspace --all-targets --locked --target ${{ inputs.target }}
+
+      - name: Test
+        if: inputs.test
+        run: cargo test --workspace --locked --no-fail-fast --target ${{ inputs.target }}
+
+      - name: Package
+        if: inputs.package
+        run: |
+          cargo build --release --locked --bin ecclesiatube --bin ecclesiatube-cli --target ${{ inputs.target }}
+          version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)
+          name="EcclesiaTube-v$(date +%y-%m-%d).0-v$version-${{ inputs.name }}"
+          mkdir -p "dist/$name"
+          cp "target/${{ inputs.target }}/release/ecclesiatube" "dist/$name/"
+          cp "target/${{ inputs.target }}/release/ecclesiatube-cli" "dist/$name/"
+          cp LICENSE THIRD_PARTY_NOTICES.md "dist/$name/"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          echo "ARTIFACT=$name" >> "$GITHUB_ENV"
+
+      - name: Upload
+        if: inputs.package
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ARTIFACT }}
+          path: dist/${{ env.ARTIFACT }}.tar.gz
+          retention-days: 14

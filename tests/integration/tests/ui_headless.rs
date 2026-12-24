@@ -40,13 +40,13 @@ fn headless_desktop_app_root_mounts_and_navigates_shell_flows() -> Result<(), St
     app.wait_for("Chapters")?;
     assert!(app.shows("Description"));
     assert!(app.shows("Transcript"));
-    assert!(app.shows("Screenshot"));
-    assert!(app.shows("Fullscreen"));
+    app.wait_for("label:Capture Screenshot")?;
+    app.wait_for("label:Fullscreen (F)")?;
     // Sticky Mini-Player MUST stay hidden at scroll offset 0 while viewing the main Watch stage.
     assert!(!app.shows("Return to Watch video stage"));
 
     // Enter true edge-to-edge Fullscreen mode and confirm sidebar shell hides + Exit button renders.
-    app.press("Fullscreen")?;
+    app.press("label:Fullscreen (F)")?;
     app.wait_for("Exit Fullscreen (Esc / F)")?;
     assert!(!app.shows("Subscriptions"));
     assert!(!app.shows("Return to Watch video stage"));
