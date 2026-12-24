@@ -1,0 +1,23 @@
+{
+  "name": "Ecclesia Tube",
+  "id": "com.ecclesiasoft.ecclesiatube",
+  "version": "0.1.0",
+  "build": 1,
+  "appearance": "system",
+  "window": {
+    "title": "Ecclesia Tube",
+    "titleBar": {
+      "style": "hidden",
+      "height": 34
+    }
+  },
+  "rust": "../crates/app",
+  "root": "App",
+  "capabilities": {
+    "openUrl": true,
+    "clipboard": true,
+    "windows": {
+      "kinds": ["normal"]
+    }
+  }
+}

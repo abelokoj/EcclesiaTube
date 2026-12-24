@@ -1,0 +1,135 @@
+# Continuous integration: formatting, locale parity, forensic audit, clippy, tests,
+# and Windows release binary + installer artifacts.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Keep full file:line backtraces while fitting linking comfortably inside CI runner RAM.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  checks:
+    name: fmt, locales, and forensic audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Check 1:1 EN/AR locale parity
+        run: cargo xtask locales
+
+      - name: Run forensic zero-leak audit
+        run: cargo xtask forensic
+
+  windows-x64:
+    name: windows-x64 clippy and tests
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-x64-dev
+
+      - name: Clippy (-D warnings)
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Test workspace
+        run: cargo test --workspace --locked --no-fail-fast
+
+  windows-package:
+    name: windows-x64 release binary and installers
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    needs: [checks, windows-x64]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-x64-release
+
+      - name: Build release binaries
+        run: cargo build --release --locked --bin ecclesiatube --bin ecclesiatube-cli
+
+      - name: Validate MSI 5.0 schema, dialogs, budget, and payload SHA-256
+        shell: powershell
+        run: .\platforms\windows\test-msi.ps1 -Exe target\release\ecclesiatube.exe -CliExe target\release\ecclesiatube-cli.exe
+
+      - name: Build Dual-Scope MSI 5.0 installer
+        shell: powershell
+        run: .\platforms\windows\build-msi.ps1 -Release 0 -Exe target\release\ecclesiatube.exe -CliExe target\release\ecclesiatube-cli.exe -OutDir dist
+
+      - name: Build Inno Setup 6 EXE installer
+        shell: powershell
+        run: |
+          $iscc = Get-Command iscc.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
+          if (-not $iscc) {
+            foreach ($cand in @(
+              "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+              "${env:ProgramFiles}\Inno Setup 6\ISCC.exe"
+            )) {
+              if (Test-Path $cand) { $iscc = $cand; break }
+            }
+          }
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          }
+          $date = Get-Date -Format 'yyyy-MM-dd'
+          & $iscc "/DReleaseDate=$date" "/DBinDir=..\..\target\release" "/DOutDir=..\..\dist" "platforms\windows\ecclesiatube.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Generate SHA-256 checksums
+        shell: powershell
+        run: |
+          $files = Get-ChildItem dist -File | Where-Object { $_.Extension -in @('.msi', '.exe') } | Sort-Object Name
+          $lines = foreach ($f in $files) {
+            $hash = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($f.Name)"
+          }
+          $lines | Set-Content -Path dist\SHA256SUMS.txt -Encoding ascii
+          Get-Content dist\SHA256SUMS.txt
+
+      - name: Upload Windows installers artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: EcclesiaTube-windows-x64-installers
+          path: |
+            dist/*.msi
+            dist/*.exe
+            dist/SHA256SUMS.txt
+          retention-days: 14
+
+      - name: Upload portable Windows binaries artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: EcclesiaTube-windows-x64-binaries
+          path: |
+            target/release/ecclesiatube.exe
+            target/release/ecclesiatube-cli.exe
+          retention-days: 14

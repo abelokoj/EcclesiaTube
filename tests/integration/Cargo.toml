@@ -1,0 +1,33 @@
+[package]
+name = "ecclesia-tube-integration-tests"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Workspace-level end-to-end integration tests for Ecclesia Tube"
+
+[lints]
+workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+ecclesia-tube-app.workspace = true
+ecclesia-tube-core.workspace = true
+ecclesia-tube-downloads.workspace = true
+ecclesia-tube-enrich.workspace = true
+ecclesia-tube-extract.workspace = true
+ecclesia-tube-packs.workspace = true
+ecclesia-tube-platform.workspace = true
+ecclesia-tube-player.workspace = true
+ecclesia-tube-store.workspace = true
+ecclesia-tube-sync.workspace = true
+nsh-core.workspace = true
+nsh-engine.workspace = true
+nsh-testing.workspace = true
+tempfile.workspace = true
+ureq.workspace = true
+
+[target.'cfg(target_os = "windows")'.dev-dependencies]
+ecclesia-tube-player-win.workspace = true

@@ -1,0 +1,24 @@
+[package]
+name = "ecclesia-tube-player-win"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+description = "Windows zero-airspace Direct2D NativeComponent video surface and DirectComposition host for Ecclesia Tube"
+
+[lints]
+workspace = true
+
+[dependencies]
+ecclesia-tube-core.workspace = true
+ecclesia-tube-player.workspace = true
+log.workspace = true
+nsh-core.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+nsh-platform-windows.workspace = true
+windows.workspace = true
+windows-numerics.workspace = true

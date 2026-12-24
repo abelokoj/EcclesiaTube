@@ -1,0 +1,130 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "tests/integration"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "AGPL-3.0-only"
+publish = false
+repository = "https://github.com/abelokoj/EcclesiaTube"
+
+[workspace.lints.rust]
+missing_docs = "warn"
+unreachable_pub = "deny"
+private_interfaces = "deny"
+
+# Every shared dependency is declared once here; member crates reference `name.workspace = true`.
+[workspace.dependencies]
+# Native Shell (NSH) 0.11 pure-Rust UI runtime aligned with the installed CLI (`nsh 0.11.0`).
+nsh-core = { version = "0.11", features = ["svg"] }
+nsh-base = { version = "0.11", default-features = false }
+nsh-engine = { version = "0.11", default-features = false }
+nsh-platform-windows = { version = "0.11", default-features = false, features = ["svg", "net", "webp"] }
+nsh-platform-macos = { version = "0.11", default-features = false, features = ["svg"] }
+nsh-platform-linux = { version = "0.11", default-features = false, features = ["svg", "net", "webp"] }
+nsh-testing = { version = "0.11", default-features = false }
+
+# Storage, networking, parsing, and serialization
+rusqlite = { version = "0.44", features = ["bundled", "fallible_uint"] }
+ureq = { version = "3.5", features = ["platform-verifier", "socks-proxy"] }
+reqwest = { version = "0.12", default-features = false, features = ["socks"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "time"] }
+rustypipe = { version = "0.11", default-features = false, features = ["rss", "rustls-tls-native-roots"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1"
+quick-xml = "0.43"
+thiserror = "2"
+regex = "1"
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+png = "0.18"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+
+# Security, verification, FFI, OS media controls, CLI, and logging
+argon2 = { version = "0.5", features = ["std"] }
+ed25519-dalek = "3"
+sha2 = "0.11"
+libloading = "0.9"
+souvlaki = "0.9"
+clap = { version = "4", features = ["derive"] }
+tempfile = "3"
+env_logger = "0.11"
+log = "0.4"
+
+# Win32 / Direct2D / DirectComposition / DXGI / D3D11 bindings matching nsh-platform-windows 0.11.
+windows = { version = "0.62", features = [
+    "std",
+    "Win32_Foundation",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_DirectComposition",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+windows-numerics = { version = "0.3", default-features = false }
+
+# Workspace crates
+ecclesia-tube-core = { path = "crates/core" }
+ecclesia-tube-store = { path = "crates/store" }
+ecclesia-tube-sync = { path = "crates/sync" }
+ecclesia-tube-extract = { path = "crates/extract" }
+ecclesia-tube-enrich = { path = "crates/enrich" }
+ecclesia-tube-downloads = { path = "crates/downloads" }
+ecclesia-tube-packs = { path = "crates/packs" }
+ecclesia-tube-player = { path = "crates/player" }
+ecclesia-tube-player-win = { path = "crates/player-win" }
+ecclesia-tube-platform = { path = "crates/platform" }
+ecclesia-tube-app = { path = "crates/app" }
+
+# Local release builds: compact dependency footprint (<= 20 MB MSI budget) with fast multi-core
+# thin LTO, full opt-level = 3 on Ecclesia Tube runtime crates, and `unwind` panics so NSH
+# catches component panics cleanly without terminating the application window.
+[profile.release]
+opt-level = "z"
+lto = "thin"
+strip = true
+
+# Keep Ecclesia Tube's own runtime crates at opt-level = 3 for maximum UI, database, extraction,
+# enrichment, and native Direct2D libmpv playback performance while dependencies stay compact.
+[profile.release.package.ecclesia-tube-core]
+opt-level = 3
+
+[profile.release.package.ecclesia-tube-store]
+opt-level = 3
+
+[profile.release.package.ecclesia-tube-player]
+opt-level = 3
+
+[profile.release.package.ecclesia-tube-player-win]
+opt-level = 3
+
+[profile.release.package.ecclesia-tube-extract]
+opt-level = 3
+
+[profile.release.package.ecclesia-tube-enrich]
+opt-level = 3
+
+[profile.release.package.ecclesia-tube-app]
+opt-level = 3
+
+# Maximum size compression for GitHub Releases (`cargo build --profile dist`).
+[profile.dist]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = true

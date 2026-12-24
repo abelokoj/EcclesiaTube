@@ -1,0 +1,27 @@
+[package]
+name = "ecclesia-tube-packs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+description = "Ed25519-signed optional runtime pack verifier and installer for Ecclesia Tube"
+
+[lints]
+workspace = true
+
+[dependencies]
+base64.workspace = true
+ecclesia-tube-core.workspace = true
+ed25519-dalek.workspace = true
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+ureq.workspace = true
+zip.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

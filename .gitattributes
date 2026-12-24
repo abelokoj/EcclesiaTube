@@ -1,0 +1,6 @@
+# Keep vendored files and binary assets byte-exact across platforms.
+vendor/** -text
+*.ico binary
+*.png binary
+*.webp binary
+tests/corpus/** -text

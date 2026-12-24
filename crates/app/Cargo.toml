@@ -1,0 +1,49 @@
+[package]
+name = "ecclesia-tube-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+description = "Native Shell (NSH) 0.11 pure-Rust desktop application for Ecclesia Tube"
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "ecclesiatube"
+path = "src/main.rs"
+
+[dependencies]
+base64.workspace = true
+ecclesia-tube-core.workspace = true
+ecclesia-tube-downloads.workspace = true
+ecclesia-tube-enrich.workspace = true
+ecclesia-tube-extract.workspace = true
+ecclesia-tube-packs.workspace = true
+ecclesia-tube-platform.workspace = true
+ecclesia-tube-player.workspace = true
+ecclesia-tube-player-win.workspace = true
+ecclesia-tube-store.workspace = true
+ecclesia-tube-sync.workspace = true
+env_logger.workspace = true
+log.workspace = true
+nsh-base.workspace = true
+nsh-core.workspace = true
+nsh-engine.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+nsh-platform-windows.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+nsh-platform-macos.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+nsh-platform-linux.workspace = true
+
+[dev-dependencies]
+nsh-testing.workspace = true

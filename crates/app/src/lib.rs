@@ -1,0 +1,478 @@
+//! Native Shell (NSH) 0.11 pure-Rust desktop application crate for Ecclesia Tube.
+
+pub mod app_icon;
+mod shell;
+mod state;
+mod state_parity;
+pub mod ui;
+mod views;
+
+use nsh_base::{button, theme};
+use nsh_core::desktop::{
+    TitleBarControls, TitleBarOptions, TitleBarStyle, WindowAttributes, WindowKind, WindowPosition,
+};
+use nsh_core::element::Root;
+use nsh_core::element::desktop::{current_window, quit, window as desktop_window};
+use nsh_core::prelude::*;
+
+use crate::app_icon::{apply_process_icon, refresh_open_window_icons};
+use crate::shell::{
+    command_palette::command_palette,
+    mini_player::{docked_mini_player, floating_pip_window},
+    omnibar::omnibar,
+    overlays::shell_modals,
+    sidebar::sidebar,
+    title_bar::{title_bar, title_bar_popovers},
+    tray_menu::bind_desktop_integrations,
+};
+use crate::state::{AppRoute, AppStore};
+use crate::ui::i18n::layout_direction;
+use crate::views::{
+    browse::{channels_view, explore_view, hashtag_view, search_results_view, subscriptions_view},
+    channel::channel_view,
+    library::{downloads_view, history_view, playlists_view, queue_view, remote_playlist_view},
+    settings::settings_window,
+    watch::watch_view,
+};
+
+/// Stores a startup URL or `ecclesiatube://` deep-link passed on the command line so the
+/// root [`AppStore`] routes to it right after initial hydration.
+pub fn set_startup_deep_link(url: String) {
+    state_parity::set_startup_deep_link(url);
+}
+
+/// Application identifier shared with `app/nsh.json` and platform data directories.
+pub const APP_ID: &str = "com.ecclesiasoft.ecclesiatube";
+
+/// Registers Ecclesia Tube's pure-native Windows Direct2D `libmpv` video surface component
+/// (`ecclesia.video-surface`) with NSH's platform `Components` registry before app startup.
+#[cfg(target_os = "windows")]
+pub fn register_native_components(components: &nsh_platform_windows::Components) {
+    ecclesia_tube_player_win::register(
+        components,
+        state::shared_mpv_engine(),
+        state::surface_interaction_callback(),
+    );
+}
+
+#[native_module("ecclesia_tube/app")]
+fn native(registry: &mut Registry) {
+    registry.register::<App>();
+}
+
+/// Root NSH desktop component for Ecclesia Tube (real local SQLite + live network extraction).
+#[component]
+pub fn App() -> impl IntoElement {
+    let store = AppStore::new(false);
+    mount_shell(store)
+}
+
+/// Deterministic offline NSH desktop component backed by in-memory study fixtures for headless tests.
+#[component]
+pub fn TestApp() -> impl IntoElement {
+    let store = AppStore::new(true);
+    mount_shell(store)
+}
+
+fn mount_shell(store: AppStore) -> impl IntoElement {
+    provide_context(store);
+
+    // Bind reactive System Tray, Application Menu, and desktop keyboard shortcuts across all windows.
+    bind_desktop_integrations(store);
+
+    // Configure frameless Precision Miter title bar and minimum window size for the main OS window.
+    let mut tb = TitleBarOptions::default();
+    tb.style = TitleBarStyle::Hidden;
+    tb.controls = TitleBarControls::App;
+    tb.height = Some(px(40.0));
+
+    let mut attrs = WindowAttributes::default();
+    attrs.title_bar = Some(tb);
+    attrs.min_size = Some(Some(size(px(960.0), px(600.0))));
+
+    let main_window = desktop_window()
+        .id("main")
+        .kind(WindowKind::Normal)
+        .title("Ecclesia Tube")
+        .default_size(size(px(1340.0), px(840.0)))
+        .default_position(WindowPosition::Center)
+        .attributes(attrs)
+        .open(true)
+        .on_open_change(|ev| {
+            if !ev.open {
+                quit();
+            }
+        })
+        .content(move || {
+            let main_win = current_window();
+            store.bind_main_window(main_win);
+
+            let initial_icon = store.settings.with_untracked(|s| s.appearance.app_icon);
+            apply_process_icon(initial_icon);
+            let icon_applied = std::rc::Rc::new(std::cell::Cell::new(false));
+            effect(move || {
+                if !icon_applied.get() && current_window().state().is_some() {
+                    icon_applied.set(true);
+                    refresh_open_window_icons();
+                }
+            });
+
+            let is_fullscreen = computed(move || store.is_fullscreen());
+
+            view()
+                .flex_1()
+                .w_full()
+                .h_full()
+                .relative()
+                .bg(move || theme().background)
+                .text_color(move || theme().foreground)
+                .direction(move || layout_direction(store.locale.get()))
+                // Zone 1: Unified Precision Miter title bar + 7-style power tab bar (hidden in true fullscreen)
+                .child(when(
+                    move || !is_fullscreen.get(),
+                    move || title_bar(store),
+                ))
+                // Zone 2: Omnibar (hidden in true fullscreen)
+                .child(when(
+                    move || !is_fullscreen.get(),
+                    move || omnibar(store),
+                ))
+                // Zones 3-5: Collapsible Sidebar (hidden in true fullscreen) + Primary Content Stage
+                .child(
+                    view()
+                        .flex_1()
+                        .w_full()
+                        .flex_row()
+                        .overflow_hidden()
+                        .child(when(
+                            move || !is_fullscreen.get(),
+                            move || sidebar(store),
+                        ))
+                        .child(
+                            view()
+                                .flex_1()
+                                .h_full()
+                                .overflow_hidden()
+                                .bg(move || theme().background)
+                                .child(dynamic(move || match store.current_route() {
+                                    AppRoute::Subscriptions => {
+                                        subscriptions_view(store).into_element()
+                                    }
+                                    AppRoute::Channels => channels_view(store).into_element(),
+                                    AppRoute::Explore => explore_view(store).into_element(),
+                                    AppRoute::Search(_) => {
+                                        search_results_view(store).into_element()
+                                    }
+                                    AppRoute::Hashtag(_) => hashtag_view(store).into_element(),
+                                    AppRoute::Channel(_) => channel_view(store).into_element(),
+                                    AppRoute::Watch(_) => watch_view(store).into_element(),
+                                    AppRoute::Queue => queue_view(store).into_element(),
+                                    AppRoute::Playlists => playlists_view(store).into_element(),
+                                    AppRoute::RemotePlaylist(_) => {
+                                        remote_playlist_view(store).into_element()
+                                    }
+                                    AppRoute::History => history_view(store).into_element(),
+                                    AppRoute::Downloads => {
+                                        downloads_view(store, false).into_element()
+                                    }
+                                    AppRoute::Offline => downloads_view(store, true).into_element(),
+                                })),
+                        ),
+                )
+                // Transient global status toast
+                .child(dynamic(move || {
+                    store.status_toast.get().map(|msg| {
+                        view()
+                            .absolute()
+                            .bottom_4()
+                            .left_4()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .px_3()
+                            .py_2()
+                            .rounded_lg()
+                            .border_1()
+                            .border_color(move || theme().border)
+                            .bg(move || theme().popover)
+                            .child(
+                                text(msg)
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(move || theme().popover_foreground),
+                            )
+                            .child(
+                                button()
+                                    .accessibility_label("Dismiss notification")
+                                    .on_press(move || store.status_toast.set(None))
+                                    .px_1()
+                                    .rounded_sm()
+                                    .hover(|s| s.bg(move || theme().accent))
+                                    .child(
+                                        text("Dismiss")
+                                            .text_xs()
+                                            .text_color(move || theme().muted_foreground),
+                                    ),
+                            )
+                    })
+                }))
+                // Floating overlays inside the main window
+                .child(title_bar_popovers(store))
+                .child(docked_mini_player(store))
+                .child(command_palette(store))
+                .child(shell_modals(store))
+        });
+
+    // NSH 0.11 Window Model v2: declare top-level OS windows explicitly under the invisible app host.
+    view()
+        .flex_1()
+        .child(main_window)
+        .child(floating_pip_window(store))
+        .child(settings_window(store))
+}
+
+/// Constructs the configured NSH [`Root`] for launching Ecclesia Tube in production mode.
+#[must_use]
+pub fn root() -> Root {
+    Root::of::<App>().app_id(APP_ID)
+}
+
+/// Constructs an isolated offline NSH [`Root`] populated with deterministic in-memory fixtures
+/// for headless UI integration tests without live network traffic.
+#[must_use]
+pub fn test_root() -> Root {
+    Root::of::<TestApp>().app_id(APP_ID)
+}
+
+#[cfg(test)]
+mod tests {
+    use ecclesia_tube_core::{AppIconStyle, TabBarStyle, ThemeFamily, VideoId};
+    use nsh_engine::EngineConfig;
+    use nsh_testing::Headless;
+
+    use crate::shell::mini_player::floating_pip_surface;
+    use crate::state::{AppRoute, AppStore, EnhancementPopover, SettingsCategory};
+    use crate::ui::i18n::UiLocale;
+    use crate::views::settings::settings_panel_surface;
+
+    use super::*;
+
+    #[component]
+    fn TestShellApp() -> impl IntoElement {
+        let store = AppStore::new(true);
+        mount_shell(store)
+    }
+
+    #[component]
+    fn TestArabicRtlApp() -> impl IntoElement {
+        let store = AppStore::new(true);
+        store.set_theme_family(ThemeFamily::StudioLight);
+        store.set_ui_locale(UiLocale::Arabic);
+        store.set_tab_bar_style(TabBarStyle::Outlined);
+        mount_shell(store)
+    }
+
+    #[component]
+    fn TestWatchStageApp() -> impl IntoElement {
+        let store = AppStore::new(true);
+        store.update_settings(|s| {
+            s.enrichment.sponsorblock_enabled = true;
+            s.enrichment.dearrow_titles_enabled = true;
+            s.enrichment.return_dislikes_enabled = true;
+        });
+        let vid = VideoId::try_new("ecclStudy01").expect("valid video id");
+        store.open_watch_by_id(vid, None, 0);
+        // Trigger SponsorBlock auto-skip into the sponsor segment (195..255s).
+        store.seek_to(210.0);
+        store.stats_for_nerds.set(true);
+        mount_shell(store)
+    }
+
+    #[component]
+    fn TestSettingsPickerApp() -> impl IntoElement {
+        let store = AppStore::new(true);
+        store.set_app_icon(AppIconStyle::StudioCinema);
+        store.settings_category.set(SettingsCategory::Appearance);
+        settings_panel_surface(store)
+    }
+
+    #[component]
+    fn TestSettingsSearchApp() -> impl IntoElement {
+        let store = AppStore::new(true);
+        store.settings_search.set("sponsorblock".to_owned());
+        settings_panel_surface(store)
+    }
+
+    #[component]
+    fn TestQueueVsPlaylistsApp() -> impl IntoElement {
+        let store = AppStore::new(true);
+        let first = store
+            .feed_items
+            .with_untracked(|items| items.first().map(|f| f.video.clone()))
+            .expect("seeded feed item");
+        store.enqueue_video(first);
+        store.navigate(AppRoute::Queue);
+        mount_shell(store)
+    }
+
+    #[component]
+    fn TestCommandPaletteApp() -> impl IntoElement {
+        let store = AppStore::new(true);
+        store.command_palette_open.set(true);
+        mount_shell(store)
+    }
+
+    fn desktop_config(root: Root) -> EngineConfig {
+        EngineConfig {
+            viewport: Size::new(Points(1280.0), Points(800.0)),
+            ..EngineConfig::new(root)
+        }
+    }
+
+    #[test]
+    fn headless_root_mounts_full_desktop_shell() -> Result<(), String> {
+        let mut app = Headless::start(desktop_config(Root::of::<TestShellApp>()))
+            .map_err(|e| e.to_string())?;
+        app.wait_for("Subscriptions")?;
+        assert!(app.shows("Open Systems Lab"));
+        assert!(app.shows("Ctrl+K"));
+        Ok(())
+    }
+
+    #[test]
+    fn headless_locale_ar_rtl_and_light_theme_mount_cleanly() -> Result<(), String> {
+        let mut app = Headless::start(desktop_config(Root::of::<TestArabicRtlApp>()))
+            .map_err(|e| e.to_string())?;
+        app.wait_for("الاشتراكات")?;
+        assert!(app.shows("الإعدادات"));
+        Ok(())
+    }
+
+    #[test]
+    fn headless_watch_stage_renders_sponsorblock_dearrow_ryd_and_stats() -> Result<(), String> {
+        let mut app = Headless::start(desktop_config(Root::of::<TestWatchStageApp>()))
+            .map_err(|e| e.to_string())?;
+        app.wait_for("Unskip")?;
+        assert!(app.shows("DeArrow Clean Title"));
+        assert!(app.shows("Stats for Nerds"));
+        assert!(app.shows("Chapters"));
+        Ok(())
+    }
+
+    #[test]
+    fn headless_settings_renders_six_variant_v4_icon_picker_and_live_search() -> Result<(), String>
+    {
+        let mut picker = Headless::start(desktop_config(Root::of::<TestSettingsPickerApp>()))
+            .map_err(|e| e.to_string())?;
+        picker.wait_for("Application Icon (Live OS-Wide Swap)")?;
+        assert!(picker.shows("Sapphire"));
+        assert!(picker.shows("Gold Onyx"));
+        assert!(picker.shows("Ruby Pearl"));
+        assert!(picker.shows("Jade"));
+        assert!(picker.shows("Amethyst"));
+        assert!(picker.shows("Cinema"));
+
+        let mut search = Headless::start(desktop_config(Root::of::<TestSettingsSearchApp>()))
+            .map_err(|e| e.to_string())?;
+        search.wait_for("Community Enrichment")?;
+        Ok(())
+    }
+
+    #[component]
+    fn TestEnhancementsWatchApp() -> impl IntoElement {
+        let store = AppStore::new(true);
+        let vid = VideoId::try_new("ecclStudy01").expect("valid video id");
+        store.open_watch_by_id(vid, None, 0);
+        store
+            .active_enhancement_popover
+            .set(EnhancementPopover::AudioBoost);
+        store.toggle_cinema_dimming();
+        mount_shell(store)
+    }
+
+    #[component]
+    fn TestPlayerEnhancementsSettingsApp() -> impl IntoElement {
+        let store = AppStore::new(true);
+        store.settings_category.set(SettingsCategory::Player);
+        settings_panel_surface(store)
+    }
+
+    #[test]
+    fn headless_ephemeral_queue_and_command_palette_mount_cleanly() -> Result<(), String> {
+        let mut queue = Headless::start(desktop_config(Root::of::<TestQueueVsPlaylistsApp>()))
+            .map_err(|e| e.to_string())?;
+        queue.wait_for("Promote to Playlist")?;
+        assert!(queue.shows("Clear Queue"));
+
+        let mut palette = Headless::start(desktop_config(Root::of::<TestCommandPaletteApp>()))
+            .map_err(|e| e.to_string())?;
+        palette.wait_for("Go to Subscriptions")?;
+        Ok(())
+    }
+
+    #[component]
+    fn TestFullscreenWatchApp() -> impl IntoElement {
+        let store = AppStore::new(true);
+        let vid = VideoId::try_new("ecclStudy01").expect("valid video id");
+        store.open_watch_by_id(vid, None, 0);
+        store.toggle_fullscreen();
+        mount_shell(store)
+    }
+
+    #[test]
+    fn headless_watch_enhancements_and_settings_mount_cleanly() -> Result<(), String> {
+        let mut watch = Headless::start(desktop_config(Root::of::<TestEnhancementsWatchApp>()))
+            .map_err(|e| e.to_string())?;
+        watch.wait_for("Audio Booster")?;
+        assert!(watch.shows("Peak Limiter (-0.5 dBTP)"));
+        assert!(watch.shows("Lights On (Esc)"));
+        watch.wait_for("label:Capture Screenshot")?;
+        watch.wait_for("label:Fullscreen (F)")?;
+        assert!(!watch.shows("Return to Watch video stage"));
+
+        let mut fs_watch = Headless::start(desktop_config(Root::of::<TestFullscreenWatchApp>()))
+            .map_err(|e| e.to_string())?;
+        fs_watch.wait_for("Exit Fullscreen (Esc / F)")?;
+        assert!(!fs_watch.shows("Subscriptions"));
+        assert!(!fs_watch.shows("Return to Watch video stage"));
+
+        let mut settings = Headless::start(desktop_config(Root::of::<
+            TestPlayerEnhancementsSettingsApp,
+        >()))
+        .map_err(|e| e.to_string())?;
+        settings.wait_for("Player Enhancements: Playback, Codecs & Autoplay")?;
+        assert!(settings.shows("Preferred Video Codec"));
+        assert!(settings.shows("Scroll-Activated Mini-Player"));
+        assert!(settings.shows("libmpv (Native)"));
+        Ok(())
+    }
+
+    #[component]
+    fn TestResizablePipApp() -> impl IntoElement {
+        let store = AppStore::new(true);
+        let vid = VideoId::try_new("ecclStudy01").expect("valid video id");
+        store.open_watch_by_id(vid, None, 45);
+        store.libmpv_available.set(true);
+        store.pip_window_open.set(true);
+        floating_pip_surface(store)
+    }
+
+    #[test]
+    fn headless_floating_pip_mounts_live_video_controls_and_resize_grip() -> Result<(), String> {
+        let mut pip = Headless::start(EngineConfig {
+            viewport: Size::new(Points(480.0), Points(270.0)),
+            ..EngineConfig::new(Root::of::<TestResizablePipApp>())
+        })
+        .map_err(|e| e.to_string())?;
+        pip.wait_for("label:Return to Watch")?;
+        pip.wait_for("label:Resize Picture-in-Picture window")?;
+        pip.wait_for("label:PiP playback timeline")?;
+        pip.wait_for("label:Close Picture-in-Picture")?;
+        pip.wait_for("label:Play or pause PiP")?;
+        pip.wait_for("label:Seek backward 10 seconds")?;
+        pip.wait_for("label:Seek forward 10 seconds")?;
+        pip.wait_for("label:Toggle PiP mute")?;
+        assert!(pip.shows("Zero-Airspace DirectComposition Video Pipelines in Pure Rust"));
+        Ok(())
+    }
+}

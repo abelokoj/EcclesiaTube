@@ -1,0 +1,319 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<svg
+   xmlns="http://www.w3.org/2000/svg"
+   xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+   xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd"
+   viewBox="0 0 1024 1024"
+   width="1024"
+   height="1024"
+   version="1.1"
+   id="ecclesia-tube-v4"
+   inkscape:version="1.4"
+   sodipodi:docname="v4_Ecclesia-Tube-01e-Aluminum-Amethyst.svg"
+   role="img"
+   aria-labelledby="art-title">
+  <title id="art-title">Ecclesia Tube | 4E. Machined Silver &amp; Amethyst</title>
+  <sodipodi:namedview
+     id="namedview1"
+     pagecolor="#ffffff"
+     bordercolor="#666666"
+     borderopacity="1.0"
+     inkscape:pageopacity="0.0"
+     inkscape:pagecheckerboard="true"
+     inkscape:document-units="px"
+     showgrid="false" />
+  <defs id="defs1">
+    <!-- Optical Blur & Lighting Filters -->
+    <filter id="blur2" x="-30%" y="-30%" width="160%" height="160%" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="2"/></filter>
+    <filter id="blur3" x="-30%" y="-30%" width="160%" height="160%" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="3.5"/></filter>
+    <filter id="blur5" x="-30%" y="-30%" width="160%" height="160%" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="5.5"/></filter>
+    <filter id="blur10" x="-30%" y="-30%" width="160%" height="160%" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="10"/></filter>
+    <filter id="blur18" x="-40%" y="-40%" width="180%" height="180%" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="18"/></filter>
+    <filter id="blur28" x="-40%" y="-40%" width="180%" height="180%" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="28"/></filter>
+
+    <!-- Anisotropic Horizontal Brushed Metal Micro-Grain (Authentic CNC Finish) -->
+    <filter id="brushedMetal" x="0%" y="0%" width="100%" height="100%" color-interpolation-filters="sRGB">
+      <feTurbulence type="fractalNoise" baseFrequency="0.014 0.58" numOctaves="3" seed="7" result="noise"/>
+      <feColorMatrix type="saturate" values="0" in="noise" result="gray"/>
+      <feComponentTransfer in="gray">
+        <feFuncR type="linear" slope="1.5" intercept="-0.25"/>
+        <feFuncG type="linear" slope="1.5" intercept="-0.25"/>
+        <feFuncB type="linear" slope="1.5" intercept="-0.25"/>
+      </feComponentTransfer>
+    </filter>
+
+  <!-- Precision Brushed Silver Aluminum CNC Chassis -->
+  <linearGradient id="chassisBody" x1="0.12" y1="0" x2="0.88" y2="1">
+    <stop offset="0.00" stop-color="#f7f9fc"/>
+    <stop offset="0.15" stop-color="#dde3eb"/>
+    <stop offset="0.46" stop-color="#b4bec9"/>
+    <stop offset="0.78" stop-color="#78828f"/>
+    <stop offset="0.93" stop-color="#9aa4b0"/>
+    <stop offset="1.00" stop-color="#5d6673"/>
+  </linearGradient>
+  <!-- Opposite-polarity inner chamfer (dark top overhang, bright lit lower bevel lip) -->
+  <linearGradient id="innerChamfer" x1="0.15" y1="0" x2="0.85" y2="1">
+    <stop offset="0.00" stop-color="#3a414d"/>
+    <stop offset="0.32" stop-color="#697380"/>
+    <stop offset="0.65" stop-color="#c4cdd8"/>
+    <stop offset="0.90" stop-color="#f0f4f8"/>
+    <stop offset="1.00" stop-color="#aeb8c4"/>
+  </linearGradient>
+  <linearGradient id="topRimCatch" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0.00" stop-color="#ffffff" stop-opacity="0.96"/>
+    <stop offset="0.22" stop-color="#e6ecf2" stop-opacity="0.45"/>
+    <stop offset="0.55" stop-color="#b4bec9" stop-opacity="0.0"/>
+    <stop offset="0.88" stop-color="#222833" stop-opacity="0.34"/>
+    <stop offset="1.00" stop-color="#171c24" stop-opacity="0.52"/>
+  </linearGradient>
+  <!-- CNC Stand Stem (cylindrical studio lighting) -->
+  <linearGradient id="stemMetal" x1="0" y1="0" x2="1" y2="0">
+    <stop offset="0.00" stop-color="#636d7a"/>
+    <stop offset="0.14" stop-color="#c4cdd6"/>
+    <stop offset="0.38" stop-color="#f2f6fa"/>
+    <stop offset="0.65" stop-color="#bcc5d0"/>
+    <stop offset="0.88" stop-color="#7f8996"/>
+    <stop offset="1.00" stop-color="#4e5763"/>
+  </linearGradient>
+  <linearGradient id="baseDeck" x1="0" y1="0" x2="1" y2="0.2">
+    <stop offset="0.00" stop-color="#9ca6b2"/>
+    <stop offset="0.26" stop-color="#e3e9f0"/>
+    <stop offset="0.52" stop-color="#f7fafe"/>
+    <stop offset="0.78" stop-color="#ccd5de"/>
+    <stop offset="1.00" stop-color="#87919e"/>
+  </linearGradient>
+  <linearGradient id="baseFrontFace" x1="0" y1="0" x2="1" y2="0">
+    <stop offset="0.00" stop-color="#4c5461"/>
+    <stop offset="0.28" stop-color="#97a2b0"/>
+    <stop offset="0.55" stop-color="#c1cad4"/>
+    <stop offset="0.82" stop-color="#7a8491"/>
+    <stop offset="1.00" stop-color="#3e4550"/>
+  </linearGradient>
+  <linearGradient id="knobOuter" x1="0" y1="0" x2="0.8" y2="1">
+    <stop offset="0.00" stop-color="#ffffff"/><stop offset="0.55" stop-color="#c2cbd6"/><stop offset="1.00" stop-color="#5d6673"/>
+  </linearGradient>
+  <linearGradient id="knobInner" x1="0" y1="0" x2="0.8" y2="1">
+    <stop offset="0.00" stop-color="#6d7682"/><stop offset="1.00" stop-color="#eef3f8"/>
+  </linearGradient>
+  <linearGradient id="frontHairline" x1="0" y1="0" x2="1" y2="0">
+    <stop offset="0" stop-color="#d2dbe5" stop-opacity="0.4"/>
+    <stop offset="0.5" stop-color="#ffffff" stop-opacity="0.98"/>
+    <stop offset="1" stop-color="#d2dbe5" stop-opacity="0.4"/>
+  </linearGradient>
+
+    <!-- Chin Cast Shadow Gradient -->
+    <linearGradient id="chinCastShadow" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0.00" stop-color="#03050a" stop-opacity="0.88"/>
+      <stop offset="0.52" stop-color="#050810" stop-opacity="0.46"/>
+      <stop offset="1.00" stop-color="#050810" stop-opacity="0.00"/>
+    </linearGradient>
+
+    <!-- Optical Anti-Reflective OLED Glass -->
+    <radialGradient id="oledGlass" cx="0.34" cy="0.18" r="0.92">
+      <stop offset="0.00" stop-color="#281647"/>
+      <stop offset="0.45" stop-color="#140a29"/>
+      <stop offset="1.00" stop-color="#070312"/>
+    </radialGradient>
+    <!-- Curved Studio Overhead Softbox Reflection -->
+    <linearGradient id="softboxRefl" x1="0.2" y1="0" x2="0.45" y2="1">
+      <stop offset="0.00" stop-color="#ffffff" stop-opacity="0.18"/>
+      <stop offset="0.45" stop-color="#d8ecff" stop-opacity="0.05"/>
+      <stop offset="1.00" stop-color="#ffffff" stop-opacity="0.00"/>
+    </linearGradient>
+    <!-- Subtle Warm Prism Caustic Spill on OLED Glass -->
+    <radialGradient id="causticSpill" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0.00" stop-color="#ff3b73" stop-opacity="0.36"/>
+      <stop offset="0.50" stop-color="#ff3b73" stop-opacity="0.11"/>
+      <stop offset="1.00" stop-color="#ff3b73" stop-opacity="0.00"/>
+    </radialGradient>
+    <!-- Subtle Backlit Reflection Kissing the Lower Metal Inner Chamfer -->
+    <radialGradient id="lipBounceGrad" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0.00" stop-color="#e879f9" stop-opacity="0.48"/>
+      <stop offset="1.00" stop-color="#e879f9" stop-opacity="0.00"/>
+    </radialGradient>
+
+    <!-- Physical 3D Beveled Play Prism Shaders -->
+    <linearGradient id="prismWallGrad" x1="0" y1="0" x2="0.3" y2="1">
+      <stop offset="0.00" stop-color="#520620"/>
+      <stop offset="1.00" stop-color="#26020f"/>
+    </linearGradient>
+    <linearGradient id="prismChamferGrad" x1="0.08" y1="0.04" x2="0.88" y2="0.96">
+      <stop offset="0.00" stop-color="#ff9eb8"/>
+      <stop offset="0.38" stop-color="#d91852"/>
+      <stop offset="1.00" stop-color="#690527"/>
+    </linearGradient>
+    <radialGradient id="prismFaceGrad" cx="0.30" cy="0.28" r="0.82">
+      <stop offset="0.00" stop-color="#f52f67"/>
+      <stop offset="0.52" stop-color="#c40c44"/>
+      <stop offset="1.00" stop-color="#730428"/>
+    </radialGradient>
+    <linearGradient id="prismSheenGrad" x1="0.15" y1="0" x2="0.55" y2="0.85">
+      <stop offset="0.00" stop-color="#ffe6ef" stop-opacity="0.48"/>
+      <stop offset="0.40" stop-color="#ffe6ef" stop-opacity="0.10"/>
+      <stop offset="1.00" stop-color="#ffe6ef" stop-opacity="0.00"/>
+    </linearGradient>
+
+    <!-- Precision Scrubber Gradients -->
+    <linearGradient id="scrubTrackGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0.00" stop-color="#020408"/>
+      <stop offset="1.00" stop-color="#1a2230"/>
+    </linearGradient>
+    <linearGradient id="scrubFillGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0.00" stop-color="#c084fc"/>
+      <stop offset="1.00" stop-color="#f43f5e"/>
+    </linearGradient>
+
+    <!-- Clip Paths -->
+    <clipPath id="clipChassis">
+      <rect x="52" y="108" width="920" height="652" rx="92"/>
+    </clipPath>
+    <clipPath id="clipGlass">
+      <rect x="85" y="141" width="854" height="586" rx="65"/>
+    </clipPath>
+    <clipPath id="clipPrismFace">
+      <path d="M 399.18 288.98 C 399.18 259.85 414.61 250.99 439.77 265.66 L 637.15 380.67 C 661.97 395.14 661.97 412.86 637.15 427.33 L 439.77 542.34 C 414.61 557.01 399.18 548.15 399.18 519.02 Z"/>
+    </clipPath>
+  </defs>
+
+  <!-- LAYER 1: Grounded Studio Ambient Shadow -->
+  <g id="layer-shadow" inkscape:groupmode="layer" inkscape:label="01_Ambient_Shadow">
+    <rect x="60" y="134" width="904" height="652" rx="92"
+          fill="#00040c" filter="url(#blur28)" opacity="0.34"/>
+  </g>
+
+  <!-- LAYER 2: CNC-Milled Studio Display Stand -->
+  <g id="layer-stand" inkscape:groupmode="layer" inkscape:label="02_CNC_Stand">
+    <!-- Ground contact occlusion & wide soft shadow -->
+    <ellipse cx="512" cy="908" rx="268" ry="26" fill="#00040a" filter="url(#blur18)" opacity="0.34"/>
+    <rect x="278" y="886" width="468" height="20" rx="10" fill="#000308" filter="url(#blur5)" opacity="0.52"/>
+
+    <!-- Solid 2-plane CNC base slab: top deck (perspective bevel) + darker front vertical edge -->
+    <!-- Outer silhouette stroke for crisp Light-mode separation -->
+    <path d="M 304 844 L 720 844 Q 740 844 744 862 L 746 876 Q 748 892 730 892 L 294 892 Q 276 892 278 876 L 280 862 Q 284 844 304 844 Z"
+          fill="url(#baseFrontFace)" stroke="#1b212b" stroke-width="2.5" stroke-linejoin="round"/>
+    <!-- Satin top deck plane -->
+    <path d="M 306 846 L 718 846 Q 736 846 740 862 L 741 872 Q 741 876 732 876 L 292 876 Q 283 876 283 872 L 284 862 Q 288 846 306 846 Z"
+          fill="url(#baseDeck)"/>
+    <!-- Subtle dark reflection of monitor chin on top deck -->
+    <ellipse cx="512" cy="856" rx="165" ry="11" fill="#0c121c" opacity="0.22" filter="url(#blur3)"/>
+    <!-- Crisp machined front chamfer hairline -->
+    <line x1="288" y1="876" x2="736" y2="876" stroke="url(#frontHairline)" stroke-width="2.2" stroke-linecap="round"/>
+
+    <!-- Tapered brushed-metal neck stem -->
+    <path d="M 434 754 L 590 754 L 614 858 L 410 858 Z" fill="url(#stemMetal)" stroke="#1b212b" stroke-width="2.2" stroke-linejoin="round"/>
+    <!-- Fine brushed texture on stem -->
+    <path d="M 436 756 L 588 756 L 611 856 L 413 856 Z" fill="#ffffff" filter="url(#brushedMetal)" opacity="0.06"/>
+    <!-- Crisp vertical side chamfers on stem -->
+    <line x1="436" y1="762" x2="414" y2="854" stroke="#ffffff" stroke-width="1.6" opacity="0.55"/>
+    <line x1="588" y1="762" x2="610" y2="854" stroke="#18202b" stroke-width="1.6" opacity="0.45"/>
+    <!-- Authentic monitor overhang chin shadow falling down top half of stem -->
+    <path d="M 434 754 L 590 754 L 602 806 L 422 806 Z" fill="url(#chinCastShadow)"/>
+    <!-- Tight junction shadow where stem meets base deck -->
+    <path d="M 408 855 L 616 855 L 620 861 L 404 861 Z" fill="#060910" opacity="0.42" filter="url(#blur2)"/>
+  </g>
+
+  <!-- LAYER 3: Machined CNC Chassis & Opposite-Polarity Chamfers -->
+  <g id="layer-chassis" inkscape:groupmode="layer" inkscape:label="03_Chassis_Housing">
+    <!-- Outer machined body with crisp dark hairline for Light/Dark separation -->
+    <rect x="52" y="108" width="920" height="652" rx="92"
+          fill="url(#chassisBody)" stroke="#181e28" stroke-width="3"/>
+
+    <!-- Fine anisotropic brushed metal micro-grain clipped cleanly to housing -->
+    <g clip-path="url(#clipChassis)">
+      <rect x="52" y="108" width="920" height="652"
+            fill="#ffffff" filter="url(#brushedMetal)" opacity="0.065"/>
+      <!-- Subtle warm reflected bounce light along bottom inner lip -->
+      <ellipse cx="512" cy="742" rx="280" ry="20" fill="url(#lipBounceGrad)" filter="url(#blur5)"/>
+    </g>
+
+    <!-- Crisp 45-degree outer rim highlight catching overhead studio softbox -->
+    <rect x="55.5" y="111.5" width="913" height="645" rx="88.5"
+          fill="none" stroke="url(#topRimCatch)" stroke-width="3.5"/>
+
+    <!-- Opposite-polarity recessed inner chamfer ring (dark top overhang, lit bottom shelf) -->
+    <rect x="68" y="124"
+          width="888" height="620" rx="78"
+          fill="url(#innerChamfer)"/>
+
+    <!-- Matte black elastomer display gasket separating metal from glass -->
+    <rect x="80" y="136"
+          width="864" height="596" rx="69"
+          fill="#05070b"/>
+  </g>
+
+  <!-- LAYER 4: Optical Anti-Reflective OLED Glass Panel -->
+  <g id="layer-glass" inkscape:groupmode="layer" inkscape:label="04_OLED_Glass_Panel">
+    <rect x="85" y="141" width="854" height="586" rx="65"
+          fill="url(#oledGlass)"/>
+
+    <g clip-path="url(#clipGlass)">
+      <!-- Subtle curved studio overhead softbox reflection (feathered, never a hard stripe) -->
+      <ellipse cx="460.8" cy="59.0" rx="580.7" ry="269.6"
+               fill="url(#softboxRefl)" filter="url(#blur10)"/>
+
+      <!-- Subtle optical caustic glow spilled onto OLED glass around & below play prism -->
+      <ellipse cx="528" cy="432" rx="290" ry="210" fill="url(#causticSpill)"/>
+
+      <!-- Subtle internal glass bevel vignette around perimeter -->
+      <rect x="85" y="141" width="854" height="586" rx="65"
+            fill="none" stroke="#000206" stroke-width="18" opacity="0.48" filter="url(#blur5)"/>
+    </g>
+
+    <!-- Ultra-fine 1.5px optical glass edge glint -->
+    <rect x="86" y="142" width="852" height="584" rx="64"
+          fill="none" stroke="#7450b0" stroke-width="1.8" opacity="0.45"/>
+  </g>
+
+  <!-- LAYER 5: Precision Machined Scrubber Track & Concave Metal Dial -->
+  <g id="layer-scrubber" inkscape:groupmode="layer" inkscape:label="05_Precision_Scrubber">
+    <!-- Subtle bottom catch-light under recessed groove -->
+    <rect x="148" y="649.5" width="728" height="18" rx="9.0"
+          fill="#ffffff" opacity="0.14"/>
+    <!-- Machined recessed groove -->
+    <rect x="148" y="648" width="728" height="18" rx="9.0"
+          fill="url(#scrubTrackGrad)" stroke="#010205" stroke-width="1.2"/>
+    <!-- Subtle glow beneath active fill -->
+    <rect x="150" y="650" width="442" height="14" rx="7.0"
+          fill="#e879f9" filter="url(#blur5)" opacity="0.48"/>
+    <!-- Luminous satin active progress rail -->
+    <rect x="150" y="650.5" width="442" height="13" rx="6.5"
+          fill="url(#scrubFillGrad)"/>
+    <!-- Razor highlight along top edge of active bar -->
+    <line x1="158" y1="652.5" x2="584" y2="652.5"
+          stroke="#ffffff" stroke-width="1.5" stroke-linecap="round" opacity="0.52"/>
+
+    <!-- Machined concave brushed-metal thumb dial (Leica/Braun tactile hardware) -->
+    <circle cx="592" cy="661.0" r="21" fill="#000206" filter="url(#blur3)" opacity="0.62"/>
+    <circle cx="592" cy="657.0" r="19.5" fill="url(#knobOuter)" stroke="#171d26" stroke-width="1.8"/>
+    <circle cx="592" cy="657.0" r="12.5" fill="url(#knobInner)"/>
+    <circle cx="592" cy="657.0" r="18.2" fill="none" stroke="#ffffff" stroke-width="1.1" opacity="0.65"/>
+  </g>
+
+  <!-- LAYER 6: Physically Beveled 3D Crystal / Ceramic Play Prism -->
+  <g id="layer-prism" inkscape:groupmode="layer" inkscape:label="06_Play_Prism">
+    <!-- Wide soft studio ambient shadow -->
+    <path d="M 386.24 285.31 C 386.24 248.54 405.69 237.39 437.42 255.97 L 640.13 374.66 C 671.20 392.85 671.20 415.15 640.13 433.34 L 437.42 552.03 C 405.69 570.61 386.24 559.46 386.24 522.69 Z" fill="#000208" transform="translate(6 22)" filter="url(#blur18)" opacity="0.64"/>
+    <!-- Tight physical contact occlusion shadow -->
+    <path d="M 386.24 285.31 C 386.24 248.54 405.69 237.39 437.42 255.97 L 640.13 374.66 C 671.20 392.85 671.20 415.15 640.13 433.34 L 437.42 552.03 C 405.69 570.61 386.24 559.46 386.24 522.69 Z" fill="#000105" transform="translate(2 8)" filter="url(#blur5)" opacity="0.72"/>
+
+    <!-- Physical extruded 3D side wall (machined thickness) -->
+    <path d="M 386.24 296.31 C 386.24 259.54 405.69 248.39 437.42 266.97 L 640.13 385.66 C 671.20 403.85 671.20 426.15 640.13 444.34 L 437.42 563.03 C 405.69 581.61 386.24 570.46 386.24 533.69 Z" fill="url(#prismWallGrad)"/>
+
+    <!-- 45-degree beveled chamfer face (outer concentric play prism) -->
+    <path d="M 386.24 285.31 C 386.24 248.54 405.69 237.39 437.42 255.97 L 640.13 374.66 C 671.20 392.85 671.20 415.15 640.13 433.34 L 437.42 552.03 C 405.69 570.61 386.24 559.46 386.24 522.69 Z" fill="url(#prismChamferGrad)"/>
+
+    <!-- Recessed/domed jewel crystal main face (mathematically inset by 16px) -->
+    <path d="M 399.18 288.98 C 399.18 259.85 414.61 250.99 439.77 265.66 L 637.15 380.67 C 661.97 395.14 661.97 412.86 637.15 427.33 L 439.77 542.34 C 414.61 557.01 399.18 548.15 399.18 519.02 Z" fill="url(#prismFaceGrad)"/>
+
+    <!-- Feathered curved studio softbox reflection inside crystal face (zero cartoon outline!) -->
+    <g clip-path="url(#clipPrismFace)">
+      <ellipse cx="474" cy="294" rx="200" ry="118"
+               fill="url(#prismSheenGrad)" filter="url(#blur5)"/>
+      <!-- Crisp dark subtle lower bevel occlusion inside inner rim -->
+      <path d="M 403.58 287.74 C 403.58 261.86 417.29 253.98 439.65 267.00 L 635.95 381.26 C 658.04 394.12 658.04 409.88 635.95 422.74 L 439.65 537.00 C 417.29 550.02 403.58 542.14 403.58 516.26 Z" fill="none" stroke="#000000" stroke-width="5" opacity="0.16" filter="url(#blur2)"/>
+    </g>
+
+    <!-- Ultra-fine 1.4px specular kiss strictly on the upper chamfer ridge -->
+    <path d="M 386.24 285.31 C 386.24 248.54 405.69 237.39 437.42 255.97 L 640.13 374.66 C 671.20 392.85 671.20 415.15 640.13 433.34 L 437.42 552.03 C 405.69 570.61 386.24 559.46 386.24 522.69 Z" fill="none" stroke="#ffffff" stroke-width="1.5" opacity="0.30"/>
+  </g>
+</svg>

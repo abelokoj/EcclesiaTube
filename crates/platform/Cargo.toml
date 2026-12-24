@@ -1,0 +1,24 @@
+[package]
+name = "ecclesia-tube-platform"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+description = "Cross-platform OS media controls (SMTC, MPRIS, Now Playing), live OS-wide icon sync, single-instance handoff, power inhibition, and deep-link routing for Ecclesia Tube"
+
+[lints]
+workspace = true
+
+[dependencies]
+base64.workspace = true
+ecclesia-tube-core.workspace = true
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+souvlaki.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
