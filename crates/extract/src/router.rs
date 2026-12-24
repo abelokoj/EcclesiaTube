@@ -19,7 +19,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::ExtractError;
 use crate::cache::TtlCache;
-use crate::innertube_extra::{ChannelAboutDetails, ChannelExtendedTab, LiveChatMode, LiveChatPage};
+use crate::innertube_extra::{
+    ChannelAboutDetails, ChannelExtendedTab, ExploreCategory, LiveChatMode, LiveChatPage,
+};
 use crate::piped_client::PipedInstanceClient;
 use crate::proxy::{DEFAULT_HTTP_TIMEOUT, ProxyCredentials, build_ureq_agent, format_proxy_uri};
 use crate::proxy_instance::{InstanceHealth, ProxyInstanceClient, build_proxy_search_path};
@@ -354,7 +356,7 @@ impl ExtractionRouter {
                 STREAM_MANIFEST_CACHE_MAX_ENTRIES,
             )),
             channel_details_cache: TtlCache::new(METADATA_CACHE_TTL, METADATA_CACHE_MAX_ENTRIES),
-            trending_cache: TtlCache::new(METADATA_CACHE_TTL, 8),
+            trending_cache: TtlCache::new(METADATA_CACHE_TTL, 24),
             suggestions_cache: TtlCache::new(SUGGESTIONS_CACHE_TTL, SUGGESTIONS_CACHE_MAX_ENTRIES),
             prefetch: PrefetchCoordinator::default(),
         })
@@ -501,14 +503,25 @@ impl ExtractionRouter {
         report
     }
 
-    /// Fetches trending discovery videos with fallback from `rustypipe` to self-hosted proxy.
+    /// Fetches regional Explore discovery videos for `category` and `region` (`popular = true`
+    /// orders by highest view count; `popular = false` interleaves regional trending hubs).
     ///
     /// # Errors
     /// Returns [`MediaError`] if all configured discovery backends fail.
-    pub fn fetch_trending(&self, region: Option<&str>) -> Result<Vec<VideoSummary>, MediaError> {
-        let cache_key = region
+    pub fn fetch_explore(
+        &self,
+        category: ExploreCategory,
+        region: Option<&str>,
+        popular: bool,
+    ) -> Result<Vec<VideoSummary>, MediaError> {
+        let reg_key = region
             .map(|r| r.trim().to_ascii_uppercase())
             .unwrap_or_default();
+        let cache_key = format!(
+            "{}:{reg_key}:{}",
+            category.label(),
+            if popular { "pop" } else { "trend" }
+        );
         if self.config.enable_memory_cache
             && let Some(cached) = self.trending_cache.get(&cache_key)
         {
@@ -518,20 +531,27 @@ impl ExtractionRouter {
         let mut last_err = None;
         if self.config.primary_mode == PrimaryBackendMode::ProxyInstancePrimary
             && self.has_active_proxy_instance()
+            && category == ExploreCategory::All
         {
-            match self.proxy_fetch_trending(region) {
-                Ok(items) => {
+            let proxy_res = if popular {
+                self.proxy_fetch_popular()
+            } else {
+                self.proxy_fetch_trending(region)
+            };
+            match proxy_res {
+                Ok(items) if !items.is_empty() => {
                     self.record_source(ExtractionSourceKind::SelfHostedProxy);
-                    if self.config.enable_memory_cache && !items.is_empty() {
+                    if self.config.enable_memory_cache {
                         self.trending_cache.insert(cache_key, items.clone());
                     }
                     return Ok(items);
                 }
+                Ok(_) => {}
                 Err(err) => last_err = Some(err),
             }
         }
         if let Some(ref rp) = self.rustypipe {
-            match rp.fetch_trending() {
+            match rp.fetch_explore(category, region, popular) {
                 Ok(items) => {
                     self.record_source(ExtractionSourceKind::RustyPipe);
                     if self.config.enable_memory_cache && !items.is_empty() {
@@ -543,7 +563,12 @@ impl ExtractionRouter {
             }
         }
         if self.has_active_proxy_instance() {
-            match self.proxy_fetch_trending(region) {
+            let proxy_res = if popular {
+                self.proxy_fetch_popular()
+            } else {
+                self.proxy_fetch_trending(region)
+            };
+            match proxy_res {
                 Ok(items) => {
                     self.record_source(ExtractionSourceKind::SelfHostedProxy);
                     if self.config.enable_memory_cache && !items.is_empty() {
@@ -555,18 +580,31 @@ impl ExtractionRouter {
             }
         }
         Err(last_err.unwrap_or_else(|| {
-            MediaError::BackendUnavailable("no trending discovery backend available".to_owned())
+            MediaError::BackendUnavailable("no regional discovery backend available".to_owned())
         }))
     }
 
-    /// Fetches popular videos from a configured self-hosted Invidious or Piped proxy instance.
+    /// Fetches trending discovery videos across the configured regional backend chain.
     ///
     /// # Errors
-    /// Returns [`MediaError`] if no proxy instance is configured or all instances fail.
+    /// Returns [`MediaError`] if all configured discovery backends fail.
+    pub fn fetch_trending(&self, region: Option<&str>) -> Result<Vec<VideoSummary>, MediaError> {
+        self.fetch_explore(ExploreCategory::All, region, false)
+    }
+
+    /// Fetches popular discovery videos from a configured self-hosted proxy or live regional hubs.
+    ///
+    /// # Errors
+    /// Returns [`MediaError`] if all configured discovery backends fail.
     pub fn fetch_popular(&self) -> Result<Vec<VideoSummary>, MediaError> {
-        let items = self.proxy_fetch_popular()?;
-        self.record_source(ExtractionSourceKind::SelfHostedProxy);
-        Ok(items)
+        if self.has_active_proxy_instance()
+            && let Ok(items) = self.proxy_fetch_popular()
+            && !items.is_empty()
+        {
+            self.record_source(ExtractionSourceKind::SelfHostedProxy);
+            return Ok(items);
+        }
+        self.fetch_explore(ExploreCategory::All, None, true)
     }
 
     /// Fetches both [`VideoDetails`] and [`StreamManifest`] for `video_id` in one coordinated call

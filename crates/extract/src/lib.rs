@@ -17,10 +17,11 @@ use ecclesia_tube_core::MediaError;
 use thiserror::Error;
 
 pub use innertube_extra::{
-    ChannelAboutDetails, ChannelExtendedTab, ChannelExternalLink, LiveChatMode, LiveChatPage,
-    extract_browse_endpoint_from_resolve_url, extract_live_chat_continuation,
-    find_channel_tab_params, normalize_hashtag, parse_innertube_community_posts_json,
-    parse_innertube_heatmap_json, parse_innertube_live_chat_json, parse_innertube_playlists_json,
+    ChannelAboutDetails, ChannelExtendedTab, ChannelExternalLink, ExploreCategory, LiveChatMode,
+    LiveChatPage, extract_browse_endpoint_from_resolve_url, extract_live_chat_continuation,
+    find_channel_tab_params, interleave_explore_videos, normalize_hashtag,
+    parse_innertube_community_posts_json, parse_innertube_heatmap_json,
+    parse_innertube_live_chat_json, parse_innertube_playlists_json,
     parse_innertube_video_grid_json,
 };
 pub use innertube_player::{
@@ -1703,5 +1704,100 @@ mod tests {
                 .expect("disabled proxy")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn explore_hub_parser_handles_video_renderer_video_card_and_music_lockup_and_interleaves() {
+        let hub_json = serde_json::json!({
+            "items": [
+                {
+                    "videoRenderer": {
+                        "videoId": "newsVid0001",
+                        "title": { "runs": [{ "text": "Evening World Briefing" }] },
+                        "ownerText": { "runs": [{ "text": "Global News", "navigationEndpoint": { "browseEndpoint": { "browseId": "UCnews001" } } }] },
+                        "lengthText": { "simpleText": "12:34" },
+                        "viewCountText": { "simpleText": "450K views" }
+                    }
+                },
+                {
+                    "videoCardRenderer": {
+                        "videoId": "gameVid0001",
+                        "title": { "runs": [{ "text": "Championship Gameplay" }] },
+                        "bylineText": { "runs": [{ "text": "Arena Games", "navigationEndpoint": { "browseEndpoint": { "browseId": "UCgame001" } } }] },
+                        "metadataText": { "simpleText": "1.2M views" },
+                        "thumbnailOverlays": [{ "thumbnailOverlayTimeStatusRenderer": { "text": { "simpleText": "4:05" } } }]
+                    }
+                },
+                {
+                    "lockupViewModel": {
+                        "contentId": "musicVid001",
+                        "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                        "contentImage": {
+                            "thumbnailViewModel": {
+                                "image": { "sources": [{ "url": "https://i.ytimg.com/vi/musicVid001/hq720.jpg" }] },
+                                "overlays": [{
+                                    "thumbnailBottomOverlayViewModel": {
+                                        "badges": [{ "thumbnailBadgeViewModel": { "text": "3:20" } }]
+                                    }
+                                }]
+                            }
+                        },
+                        "metadata": {
+                            "lockupMetadataViewModel": {
+                                "title": { "content": "Symphony Live Session" },
+                                "metadata": {
+                                    "contentMetadataViewModel": {
+                                        "metadataRows": [
+                                            { "metadataParts": [{ "text": { "content": "Chamber Orchestra" } }] },
+                                            { "metadataParts": [{ "text": { "content": "2.5M views" } }] }
+                                        ]
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                {
+                    "lockupViewModel": {
+                        "contentId": "PLskipThisPlaylist",
+                        "contentType": "LOCKUP_CONTENT_TYPE_PLAYLIST",
+                        "metadata": { "lockupMetadataViewModel": { "title": { "content": "Playlist Should Be Skipped" } } }
+                    }
+                }
+            ]
+        })
+        .to_string();
+
+        let parsed = parse_innertube_video_grid_json(&hub_json).expect("explore hub parse");
+        assert_eq!(parsed.len(), 3);
+        assert_eq!(parsed[0].id.as_str(), "newsVid0001");
+        assert_eq!(parsed[0].duration_secs, Some(754));
+        assert_eq!(parsed[0].view_count, Some(450_000));
+        assert_eq!(parsed[1].id.as_str(), "gameVid0001");
+        assert_eq!(parsed[1].channel_name, "Arena Games");
+        assert_eq!(parsed[1].duration_secs, Some(245));
+        assert_eq!(parsed[1].view_count, Some(1_200_000));
+        assert_eq!(parsed[2].id.as_str(), "musicVid001");
+        assert_eq!(parsed[2].channel_name, "Chamber Orchestra");
+        assert_eq!(parsed[2].duration_secs, Some(200));
+        assert_eq!(parsed[2].view_count, Some(2_500_000));
+
+        let trending = interleave_explore_videos(
+            vec![
+                vec![parsed[0].clone()],
+                vec![parsed[1].clone(), parsed[2].clone()],
+            ],
+            false,
+        );
+        assert_eq!(trending[0].id.as_str(), "newsVid0001");
+        assert_eq!(trending[1].id.as_str(), "gameVid0001");
+        assert_eq!(trending[2].id.as_str(), "musicVid001");
+
+        let popular = interleave_explore_videos(vec![parsed], true);
+        assert_eq!(popular[0].id.as_str(), "musicVid001");
+        assert_eq!(popular[1].id.as_str(), "gameVid0001");
+        assert_eq!(popular[2].id.as_str(), "newsVid0001");
+        assert_eq!(ExploreCategory::ALL.len(), 6);
+        assert_eq!(ExploreCategory::All.destination_browse_ids().len(), 5);
     }
 }

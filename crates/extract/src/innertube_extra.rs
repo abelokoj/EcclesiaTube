@@ -72,6 +72,115 @@ pub enum ChannelExtendedTab {
     Podcasts,
 }
 
+/// Regional discovery category queried by the Explore view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ExploreCategory {
+    /// Blended discovery feed across all five regional destination hubs.
+    #[default]
+    All,
+    /// Regional Music destination hub.
+    Music,
+    /// Regional Gaming destination hub.
+    Gaming,
+    /// Regional News destination hub.
+    News,
+    /// Regional Sports destination hub.
+    Sports,
+    /// Regional Education and Learning destination hub.
+    Education,
+}
+
+impl ExploreCategory {
+    /// All Explore categories in UI tab display order.
+    pub const ALL: [Self; 6] = [
+        Self::All,
+        Self::Music,
+        Self::Gaming,
+        Self::News,
+        Self::Sports,
+        Self::Education,
+    ];
+
+    /// Human-readable category label displayed on filter chips.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Music => "Music",
+            Self::Gaming => "Gaming",
+            Self::News => "News",
+            Self::Sports => "Sports",
+            Self::Education => "Education",
+        }
+    }
+
+    /// Official regional InnerTube destination `browseId` values that back this category.
+    #[must_use]
+    pub const fn destination_browse_ids(self) -> &'static [&'static str] {
+        match self {
+            Self::All => &[
+                "UCYfdidRxbB8Qhf0Nx7ioOYw",
+                "UCtFRv9O2AHqOZjjynzrv-xg",
+                "UCEgdi0XIXXZ-qJOFPf4JSKw",
+                "UC-9-kyTW8ZkZNDHQJ6FgpwQ",
+                "UCOpNcN46UbXVtpKMrmU4Abg",
+            ],
+            Self::Music => &["UC-9-kyTW8ZkZNDHQJ6FgpwQ"],
+            Self::Gaming => &["UCOpNcN46UbXVtpKMrmU4Abg"],
+            Self::News => &["UCYfdidRxbB8Qhf0Nx7ioOYw"],
+            Self::Sports => &["UCEgdi0XIXXZ-qJOFPf4JSKw"],
+            Self::Education => &["UCtFRv9O2AHqOZjjynzrv-xg"],
+        }
+    }
+
+    /// Fallback search query used only if every regional destination hub is unreachable.
+    #[must_use]
+    pub const fn fallback_search_query(self) -> &'static str {
+        match self {
+            Self::All => "popular today",
+            Self::Music => "official music video",
+            Self::Gaming => "gaming gameplay",
+            Self::News => "world news today",
+            Self::Sports => "sports highlights",
+            Self::Education => "science engineering lecture",
+        }
+    }
+}
+
+/// Combines multiple regional discovery lists into one deduplicated Explore feed.
+///
+/// When `popular` is `false`, items are interleaved round-robin across hubs for balanced
+/// cross-category variety. When `popular` is `true`, items are sorted by descending view count.
+#[must_use]
+pub fn interleave_explore_videos(
+    lists: Vec<Vec<VideoSummary>>,
+    popular: bool,
+) -> Vec<VideoSummary> {
+    let mut seen = std::collections::HashSet::new();
+    let mut merged = Vec::new();
+    let mut iters: Vec<_> = lists.into_iter().map(Vec::into_iter).collect();
+    loop {
+        let mut progressed = false;
+        for iter in &mut iters {
+            if let Some(video) = iter.next() {
+                progressed = true;
+                if seen.insert(video.id.as_str().to_owned()) {
+                    merged.push(video);
+                }
+            }
+        }
+        if !progressed {
+            break;
+        }
+    }
+    if popular {
+        merged.sort_by(|a, b| b.view_count.unwrap_or(0).cmp(&a.view_count.unwrap_or(0)));
+    }
+    merged.truncate(72);
+    merged
+}
+
 /// Extracts the initial live chat (or archived VOD chat replay) continuation token and
 /// [`LiveChatMode`] from a `/youtubei/v1/next` JSON payload.
 ///
@@ -717,7 +826,12 @@ fn collect_videos_recursive(
 ) {
     match val {
         Value::Object(map) => {
-            for key in ["videoRenderer", "gridVideoRenderer", "compactVideoRenderer"] {
+            for key in [
+                "videoRenderer",
+                "gridVideoRenderer",
+                "compactVideoRenderer",
+                "videoCardRenderer",
+            ] {
                 if let Some(vr) = map.get(key)
                     && let Some(video) = map_video_renderer(vr)
                 {
@@ -726,6 +840,14 @@ fn collect_videos_recursive(
                     }
                     return;
                 }
+            }
+            if let Some(lv) = map.get("lockupViewModel")
+                && let Some(video) = map_lockup_video(lv)
+            {
+                if seen.insert(video.id.as_str().to_owned()) {
+                    out.push(video);
+                }
+                return;
             }
             for v in map.values() {
                 collect_videos_recursive(v, seen, out);
@@ -750,7 +872,8 @@ fn map_video_renderer(vr: &Value) -> Option<VideoSummary> {
     let owner = vr
         .get("ownerText")
         .or_else(|| vr.get("shortBylineText"))
-        .or_else(|| vr.get("longBylineText"));
+        .or_else(|| vr.get("longBylineText"))
+        .or_else(|| vr.get("bylineText"));
     let channel_name = owner
         .map(extract_text)
         .filter(|s| !s.trim().is_empty())
@@ -763,10 +886,22 @@ fn map_video_renderer(vr: &Value) -> Option<VideoSummary> {
     let duration_secs = vr
         .get("lengthText")
         .map(extract_text)
-        .and_then(|s| parse_duration_hms(&s));
+        .and_then(|s| parse_duration_hms(&s))
+        .or_else(|| {
+            vr.get("thumbnailOverlays")
+                .and_then(Value::as_array)
+                .and_then(|arr| {
+                    arr.iter().find_map(|o| {
+                        o.pointer("/thumbnailOverlayTimeStatusRenderer/text")
+                            .map(extract_text)
+                            .and_then(|s| parse_duration_hms(&s))
+                    })
+                })
+        });
     let view_count = vr
         .get("viewCountText")
         .or_else(|| vr.get("shortViewCountText"))
+        .or_else(|| vr.get("metadataText"))
         .map(extract_text)
         .and_then(|s| parse_compact_u64(&s));
     let thumbnail_url = vr
@@ -805,6 +940,121 @@ fn map_video_renderer(vr: &Value) -> Option<VideoSummary> {
                             == Some("BADGE_STYLE_TYPE_LIVE_NOW")
                     })
                 }),
+        is_upcoming: false,
+    })
+}
+
+fn map_lockup_video(lv: &Value) -> Option<VideoSummary> {
+    let content_type = lv.get("contentType").and_then(Value::as_str).unwrap_or("");
+    if content_type != "LOCKUP_CONTENT_TYPE_VIDEO" {
+        return None;
+    }
+    let raw_id = lv.get("contentId").and_then(Value::as_str)?;
+    let id = VideoId::try_new(raw_id).ok()?;
+    let meta = lv.pointer("/metadata/lockupMetadataViewModel")?;
+    let title = meta
+        .pointer("/title/content")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?
+        .to_owned();
+
+    let mut channel_name = String::new();
+    let mut channel_id: Option<ChannelId> = meta
+        .pointer(
+            "/image/decoratedAvatarViewModel/rendererContext/commandContext/onTap/innertubeCommand/browseEndpoint/browseId",
+        )
+        .and_then(Value::as_str)
+        .and_then(|cid| ChannelId::try_new(cid).ok());
+    let mut view_count = None;
+
+    if let Some(rows) = meta
+        .pointer("/metadata/contentMetadataViewModel/metadataRows")
+        .and_then(Value::as_array)
+    {
+        for (row_idx, row) in rows.iter().enumerate() {
+            let Some(parts) = row.get("metadataParts").and_then(Value::as_array) else {
+                continue;
+            };
+            for part in parts {
+                let text = part
+                    .pointer("/text/content")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                if text.is_empty() {
+                    continue;
+                }
+                if row_idx == 0 && channel_name.is_empty() {
+                    channel_name = text.to_owned();
+                }
+                if channel_id.is_none()
+                    && let Some(cid) = part
+                        .pointer(
+                            "/text/commandRuns/0/onTap/innertubeCommand/browseEndpoint/browseId",
+                        )
+                        .and_then(Value::as_str)
+                        .and_then(|c| ChannelId::try_new(c).ok())
+                {
+                    channel_id = Some(cid);
+                }
+                if view_count.is_none() && text.to_ascii_lowercase().contains("view") {
+                    view_count = parse_compact_u64(text);
+                }
+            }
+        }
+    }
+
+    if channel_name.is_empty() {
+        channel_name = "Unknown Channel".to_owned();
+    }
+    let channel_id = channel_id.or_else(|| ChannelId::try_new("UCunknown").ok())?;
+
+    let duration_secs = lv
+        .pointer("/contentImage/thumbnailViewModel/overlays")
+        .and_then(Value::as_array)
+        .and_then(|overlays| {
+            overlays.iter().find_map(|overlay| {
+                overlay
+                    .pointer("/thumbnailBottomOverlayViewModel/badges")
+                    .and_then(Value::as_array)
+                    .and_then(|badges| {
+                        badges.iter().find_map(|badge| {
+                            badge
+                                .pointer("/thumbnailBadgeViewModel/text")
+                                .and_then(Value::as_str)
+                                .and_then(parse_duration_hms)
+                        })
+                    })
+            })
+        });
+
+    let thumbnail_url = lv
+        .pointer("/contentImage/thumbnailViewModel/image/sources")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.last())
+        .and_then(|t| t.get("url"))
+        .and_then(Value::as_str)
+        .map(normalize_thumbnail_url)
+        .filter(|u| !u.is_empty())
+        .or_else(|| {
+            Some(format!(
+                "https://i.ytimg.com/vi/{}/hqdefault.jpg",
+                id.as_str()
+            ))
+        });
+
+    Some(VideoSummary {
+        id,
+        title,
+        channel_id,
+        channel_name,
+        duration_secs,
+        view_count,
+        published_unix: None,
+        thumbnail_url,
+        kind: FeedKind::Videos,
+        is_live: false,
         is_upcoming: false,
     })
 }

@@ -12,6 +12,7 @@ use ecclesia_tube_core::{
     ChannelId, DistractionSettings, FeedItem, FeedKind, FilterSurface, FolderId, SearchResultItem,
     ShortsBehavior, Subscription, UiLayoutStyle, VideoSummary,
 };
+use ecclesia_tube_extract::ExploreCategory;
 use nsh_base::{button, theme};
 use nsh_core::prelude::*;
 
@@ -26,8 +27,6 @@ use crate::ui::components::{
     ui_video_card_rich,
 };
 use crate::ui::icons::{IconId, icon_svg, ui_icon};
-
-const EXPLORE_CATEGORIES: [&str; 6] = ["All", "Music", "Gaming", "News", "Sports", "Education"];
 
 /// Renders the Subscriptions feed view for the active profile or selected nested folder.
 pub(crate) fn subscriptions_view(store: AppStore) -> impl IntoElement {
@@ -1428,7 +1427,6 @@ pub(crate) fn channels_view(store: AppStore) -> impl IntoElement {
 /// Renders the live Explore view (`Trending` / `Popular`, category tabs, active Region badge).
 pub(crate) fn explore_view(store: AppStore) -> impl IntoElement {
     let palette_fn = move || store.current_palette();
-    let active_category: Signal<&'static str> = signal("All");
 
     scroll().flex_1().child(
         view()
@@ -1513,12 +1511,12 @@ pub(crate) fn explore_view(store: AppStore) -> impl IntoElement {
                             .flex_wrap()
                             .items_center()
                             .gap_1()
-                            .children(EXPLORE_CATEGORIES.into_iter().map(move |cat| {
+                            .children(ExploreCategory::ALL.into_iter().map(move |cat| {
                                 styled_filter_chip(
                                     store,
-                                    cat,
-                                    move || active_category.get() == cat,
-                                    move || active_category.set(cat),
+                                    cat.label(),
+                                    move || store.explore_category.get() == cat,
+                                    move || store.set_explore_category(cat),
                                 )
                             })),
                     ),
@@ -1540,7 +1538,7 @@ pub(crate) fn explore_view(store: AppStore) -> impl IntoElement {
                 })
             }))
             .child(dynamic(move || {
-                if store.explore_loading.get() && store.explore_items.with(Vec::is_empty) {
+                if store.explore_loading.get() {
                     return ui_empty_state(
                         IconId::Refresh,
                         move || store.tr("explore.loading"),
@@ -1550,7 +1548,7 @@ pub(crate) fn explore_view(store: AppStore) -> impl IntoElement {
                     .into_element();
                 }
 
-                let selected_cat = active_category.get();
+                let selected_cat = store.explore_category.get();
                 let layout_style = store.ui_layout_style();
                 let distraction = store.settings.with(|s| s.distraction.clone());
                 let items: Vec<VideoSummary> = store
@@ -1558,11 +1556,11 @@ pub(crate) fn explore_view(store: AppStore) -> impl IntoElement {
                     .get()
                     .into_iter()
                     .filter(|v| store.should_show_video(v, FilterSurface::SubscriptionsFeed))
-                    .filter(|v| matches_explore_category(v, selected_cat))
                     .collect();
 
                 if items.is_empty() {
-                    if selected_cat != "All" {
+                    if selected_cat != ExploreCategory::All {
+                        let cat_label = selected_cat.label();
                         return view()
                             .flex_1()
                             .items_center()
@@ -1570,8 +1568,8 @@ pub(crate) fn explore_view(store: AppStore) -> impl IntoElement {
                             .gap_3()
                             .child(ui_empty_state(
                                 IconId::Explore,
-                                format!("No cached {selected_cat} items in this trending batch"),
-                                "Search live videos in this category or switch back to All.",
+                                format!("No {cat_label} videos returned for this region"),
+                                "Try refreshing, exploring the category hashtag, or switching back to All.",
                                 palette_fn,
                             ))
                             .child(
@@ -1579,16 +1577,16 @@ pub(crate) fn explore_view(store: AppStore) -> impl IntoElement {
                                     .flex_row()
                                     .gap_2()
                                     .child(ui_button(
-                                        format!("Explore #{selected_cat}"),
+                                        format!("Explore #{cat_label}"),
                                         ButtonVariant::Primary,
                                         ControlSize::Md,
-                                        move || store.open_hashtag(selected_cat.to_owned()),
+                                        move || store.open_hashtag(cat_label.to_owned()),
                                     ))
                                     .child(ui_button(
                                         "Show All",
                                         ButtonVariant::Outline,
                                         ControlSize::Md,
-                                        move || active_category.set("All"),
+                                        move || store.set_explore_category(ExploreCategory::All),
                                     )),
                             )
                             .into_element();
@@ -1609,94 +1607,6 @@ pub(crate) fn explore_view(store: AppStore) -> impl IntoElement {
                 grid.into_element()
             })),
     )
-}
-
-fn matches_explore_category(video: &VideoSummary, category: &str) -> bool {
-    if category == "All" {
-        return true;
-    }
-    let haystack = format!(
-        "{} {}",
-        video.title.to_ascii_lowercase(),
-        video.channel_name.to_ascii_lowercase()
-    );
-    let keywords: &[&str] = match category {
-        "Music" => &[
-            "music",
-            "song",
-            "album",
-            "official video",
-            "mv",
-            "concert",
-            "audio",
-            "remix",
-            "live session",
-            "acoustic",
-            "symphony",
-            "vevo",
-        ],
-        "Gaming" => &[
-            "game",
-            "gaming",
-            "gameplay",
-            "playthrough",
-            "minecraft",
-            "fortnite",
-            "esports",
-            "speedrun",
-            "trailer",
-            "xbox",
-            "playstation",
-            "nintendo",
-            "steam",
-        ],
-        "News" => &[
-            "news",
-            "breaking",
-            "report",
-            "live",
-            "update",
-            "politics",
-            "economy",
-            "world",
-            "bbc",
-            "reuters",
-            "briefing",
-            "interview",
-        ],
-        "Sports" => &[
-            "sport",
-            "highlights",
-            "match",
-            "goal",
-            "nba",
-            "nfl",
-            "fifa",
-            "ufc",
-            "tennis",
-            "f1",
-            "cricket",
-            "championship",
-            "league",
-        ],
-        "Education" => &[
-            "lecture",
-            "course",
-            "tutorial",
-            "explained",
-            "science",
-            "history",
-            "math",
-            "physics",
-            "programming",
-            "rust",
-            "study",
-            "documentary",
-            "engineering",
-        ],
-        _ => &[],
-    };
-    keywords.iter().any(|kw| haystack.contains(kw))
 }
 
 /// Renders live Global Search results with pagination (`Load More`), Saved Searches strip,

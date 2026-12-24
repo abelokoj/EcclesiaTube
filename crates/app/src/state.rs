@@ -34,9 +34,9 @@ use ecclesia_tube_enrich::{
     resolve_chapters, video_hash_prefix,
 };
 use ecclesia_tube_extract::{
-    ChannelAboutDetails, ExtractionRouter, ExtractorConfig, InstanceHealth, LiveChatMode,
-    PrimaryBackendMode, RssBatchConfig, RssChannelTarget, default_rustypipe_cache_dir,
-    format_proxy_uri,
+    ChannelAboutDetails, ExploreCategory, ExtractionRouter, ExtractorConfig, InstanceHealth,
+    LiveChatMode, PrimaryBackendMode, RssBatchConfig, RssChannelTarget,
+    default_rustypipe_cache_dir, format_proxy_uri,
 };
 use ecclesia_tube_packs::{BinarySearchPolicy, PackManager, RuntimeBinary};
 use ecclesia_tube_platform::{
@@ -596,6 +596,10 @@ pub(crate) struct AppStore {
     pub(crate) dearrow_card_cache: Signal<HashMap<String, DeArrowBranding>>,
     /// Active Explore sub-tab (`Trending` vs `Popular`).
     pub(crate) explore_tab: Signal<ExploreTab>,
+    /// Active Explore discovery category (`All`, `Music`, `Gaming`, `News`, `Sports`, `Education`).
+    pub(crate) explore_category: Signal<ExploreCategory>,
+    /// Monotonic generation guard preventing stale Explore responses from overwriting newer tab/category switches.
+    explore_generation: Signal<u64>,
     /// Live Explore / Trending / Popular discovery videos.
     pub(crate) explore_items: Signal<Vec<VideoSummary>>,
     /// True while Explore videos are loading.
@@ -1379,6 +1383,8 @@ impl AppStore {
             feed_failed_channels: signal(Vec::new()),
             dearrow_card_cache: signal(HashMap::new()),
             explore_tab: signal(ExploreTab::Trending),
+            explore_category: signal(ExploreCategory::All),
+            explore_generation: signal(0),
             explore_items: signal(Vec::new()),
             explore_loading: signal(false),
             explore_error: signal(None),
@@ -2760,6 +2766,7 @@ impl AppStore {
         let active_id = self.active_tab_id.get_untracked();
         let next_title = route.default_title();
         let entering_watch = matches!(route, AppRoute::Watch(_));
+        let entering_explore = matches!(route, AppRoute::Explore);
         if !entering_watch && self.is_fullscreen_untracked() {
             self.exit_fullscreen();
         }
@@ -2779,6 +2786,13 @@ impl AppStore {
                 tab.title = next_title;
             }
         });
+        if entering_explore
+            && !self.is_in_memory
+            && self.explore_items.with_untracked(Vec::is_empty)
+            && !self.explore_loading.get_untracked()
+        {
+            self.refresh_explore();
+        }
     }
 
     /// Navigates Back within the active tab's history.
@@ -3279,6 +3293,7 @@ impl AppStore {
             return;
         };
         let active_tab = self.explore_tab.get_untracked();
+        let active_category = self.explore_category.get_untracked();
         let region = self
             .settings
             .with_untracked(|s| s.general.region.trim().to_owned());
@@ -3290,17 +3305,23 @@ impl AppStore {
                     ShortsBehavior::HideCompletely
                 )
         });
+        let request_gen = self.explore_generation.get_untracked().wrapping_add(1);
+        self.explore_generation.set(request_gen);
         self.explore_loading.set(true);
         self.explore_error.set(None);
         let this = *self;
         self.spawn_on_root(async move {
-            let outcome = blocking(move || match active_tab {
-                ExploreTab::Trending => router.fetch_trending(region_opt.as_deref()),
-                ExploreTab::Popular => router
-                    .fetch_popular()
-                    .or_else(|_| router.fetch_trending(region_opt.as_deref())),
+            let outcome = blocking(move || {
+                router.fetch_explore(
+                    active_category,
+                    region_opt.as_deref(),
+                    active_tab == ExploreTab::Popular,
+                )
             })
             .await;
+            if this.explore_generation.get_untracked() != request_gen {
+                return;
+            }
             this.explore_loading.set(false);
             match outcome {
                 Ok(Ok(mut items)) => {

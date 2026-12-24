@@ -21,15 +21,16 @@ use rustypipe::error::{Error as RpError, ExtractionError, UnavailabilityReason};
 use rustypipe::model::paginator::ContinuationEndpoint;
 use rustypipe::model::richtext::ToPlaintext;
 use rustypipe::model::{self as rp, YouTubeItem};
-use rustypipe::param::ChannelVideoTab;
 use rustypipe::param::search_filter::{Feature, ItemType, Length, Order, SearchFilter, UploadDate};
+use rustypipe::param::{ChannelVideoTab, Country};
 
 use crate::ExtractError;
 use crate::innertube_extra::{
-    ChannelAboutDetails, ChannelExtendedTab, ChannelExternalLink, LiveChatMode, LiveChatPage,
-    extract_browse_endpoint_from_resolve_url, extract_live_chat_continuation,
-    find_channel_tab_params, normalize_hashtag, parse_innertube_community_posts_json,
-    parse_innertube_heatmap_json, parse_innertube_live_chat_json, parse_innertube_playlists_json,
+    ChannelAboutDetails, ChannelExtendedTab, ChannelExternalLink, ExploreCategory, LiveChatMode,
+    LiveChatPage, extract_browse_endpoint_from_resolve_url, extract_live_chat_continuation,
+    find_channel_tab_params, interleave_explore_videos, normalize_hashtag,
+    parse_innertube_community_posts_json, parse_innertube_heatmap_json,
+    parse_innertube_live_chat_json, parse_innertube_playlists_json,
     parse_innertube_video_grid_json,
 };
 use crate::innertube_player::{
@@ -316,19 +317,93 @@ impl RustyPipeClient {
         prioritize_client_order(base, preferred)
     }
 
-    /// Fetches trending discovery videos via `rustypipe`.
+    /// Fetches regional discovery videos across live InnerTube destination hubs for `category`
+    /// and `region` (with concurrent hub fetches for [`ExploreCategory::All`] and a view-sorted
+    /// fallback search if every hub fails).
+    ///
+    /// # Errors
+    /// Returns [`MediaError`] if every regional hub and fallback search fails.
+    pub fn fetch_explore(
+        &self,
+        category: ExploreCategory,
+        region: Option<&str>,
+        popular: bool,
+    ) -> Result<Vec<VideoSummary>, MediaError> {
+        let country = parse_rustypipe_country(region);
+        let browse_ids = category.destination_browse_ids();
+
+        let (lists, last_err) = self.runtime.block_on(async move {
+            let mut handles = Vec::with_capacity(browse_ids.len());
+            for &browse_id in browse_ids {
+                let query = self.client.query().country(country);
+                handles.push(tokio::spawn(async move {
+                    let body = serde_json::json!({ "browseId": browse_id });
+                    let raw = query
+                        .raw(ClientType::Desktop, "browse", &body)
+                        .await
+                        .map_err(map_rustypipe_error)?;
+                    parse_innertube_video_grid_json(&raw)
+                }));
+            }
+            let mut lists = Vec::with_capacity(handles.len());
+            let mut last_err = None;
+            for handle in handles {
+                match handle.await {
+                    Ok(Ok(videos)) if !videos.is_empty() => lists.push(videos),
+                    Ok(Ok(_)) => {}
+                    Ok(Err(err)) => last_err = Some(err),
+                    Err(err) => {
+                        last_err = Some(MediaError::Network(format!(
+                            "explore hub task failed: {err}"
+                        )));
+                    }
+                }
+            }
+            (lists, last_err)
+        });
+
+        let merged = interleave_explore_videos(lists, popular);
+        if !merged.is_empty() {
+            return Ok(merged);
+        }
+
+        // Resilient fallback if all regional destination hubs return empty or error.
+        let fallback_filters = SearchFilters {
+            kind: SearchTypeFilter::Video,
+            date: SearchDateFilter::ThisWeek,
+            sort: if popular {
+                SearchSortOrder::ViewCount
+            } else {
+                SearchSortOrder::Relevance
+            },
+            ..SearchFilters::default()
+        };
+        if let Ok(results) = self.search(category.fallback_search_query(), &fallback_filters, None)
+        {
+            let fallback_videos: Vec<VideoSummary> = results
+                .items
+                .into_iter()
+                .filter_map(|item| match item {
+                    SearchResultItem::Video(v) => Some(v),
+                    _ => None,
+                })
+                .collect();
+            if !fallback_videos.is_empty() {
+                return Ok(fallback_videos);
+            }
+        }
+
+        Err(last_err.unwrap_or_else(|| {
+            MediaError::BackendUnavailable("no regional discovery videos returned".to_owned())
+        }))
+    }
+
+    /// Fetches regional trending discovery videos via live InnerTube destination hubs.
     ///
     /// # Errors
     /// Returns [`MediaError`] on network or extraction failure.
     pub fn fetch_trending(&self) -> Result<Vec<VideoSummary>, MediaError> {
-        let items = self
-            .runtime
-            .block_on(async { self.client.query().trending().await })
-            .map_err(map_rustypipe_error)?;
-        Ok(items
-            .into_iter()
-            .filter_map(|item| map_video_item(item, None))
-            .collect())
+        self.fetch_explore(ExploreCategory::All, None, false)
     }
 
     /// Fetches all public playlists belonging to `channel_id`.
@@ -2380,6 +2455,17 @@ fn parse_compact_count(raw: &str) -> u64 {
         .ok()
         .filter(|v| v.is_finite() && *v >= 0.0)
         .map_or(0, |v| (v * mult).round() as u64)
+}
+
+fn parse_rustypipe_country(region: Option<&str>) -> Country {
+    region
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+        .and_then(|code| {
+            serde_json::from_value::<Country>(serde_json::Value::String(code.to_ascii_uppercase()))
+                .ok()
+        })
+        .unwrap_or(Country::Us)
 }
 
 /// Maps a [`rustypipe::error::Error`] into a canonical [`MediaError`].

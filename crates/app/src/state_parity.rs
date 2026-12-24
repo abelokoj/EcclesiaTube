@@ -32,7 +32,7 @@ use ecclesia_tube_enrich::{
     previous_chapter_start,
 };
 use ecclesia_tube_extract::{
-    LiveChatMode, build_ureq_agent, format_proxy_uri, probe_agent_connectivity,
+    ExploreCategory, LiveChatMode, build_ureq_agent, format_proxy_uri, probe_agent_connectivity,
 };
 use ecclesia_tube_packs::{
     BinarySearchPolicy, PackManager, UpdateCheckPolicy, UpdateCheckResult, UpdateChecker,
@@ -2733,6 +2733,14 @@ impl AppStore {
     pub(crate) fn set_explore_tab(&self, tab: ExploreTab) {
         self.explore_tab.set(tab);
         self.refresh_explore();
+    }
+
+    /// Switches the active Explore discovery category and reloads regional hub videos.
+    pub(crate) fn set_explore_category(&self, category: ExploreCategory) {
+        if self.explore_category.get_untracked() != category {
+            self.explore_category.set(category);
+            self.refresh_explore();
+        }
     }
 
     /// Navigates to `AppRoute::Hashtag` and fetches live videos tagged with `#hashtag`.
