@@ -98,8 +98,9 @@ opt-level = "z"
 lto = "thin"
 strip = true
 
-# Keep Ecclesia Tube's own runtime crates at opt-level = 3 for maximum UI, database, extraction,
-# enrichment, and native Direct2D libmpv playback performance while dependencies stay compact.
+# Keep Ecclesia Tube's hot runtime crates at opt-level = 3 for maximum database, extraction,
+# enrichment, and native Direct2D libmpv playback performance while UI builders and dependencies
+# stay compact under the <= 20 MB MSI installer budget.
 [profile.release.package.ecclesia-tube-core]
 opt-level = 3
 
@@ -116,9 +117,6 @@ opt-level = 3
 opt-level = 3
 
 [profile.release.package.ecclesia-tube-enrich]
-opt-level = 3
-
-[profile.release.package.ecclesia-tube-app]
 opt-level = 3
 
 # Maximum size compression for GitHub Releases (`cargo build --profile dist`).

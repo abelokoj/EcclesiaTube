@@ -38,7 +38,7 @@ fn headless_desktop_app_root_mounts_and_navigates_shell_flows() -> Result<(), St
     app.wait_for("label:Zero-Airspace DirectComposition Video Pipelines in Pure Rust")?;
     app.press("label:Zero-Airspace DirectComposition Video Pipelines in Pure Rust")?;
     app.wait_for("Chapters")?;
-    assert!(app.shows("Description"));
+    assert!(app.shows("In this video"));
     assert!(app.shows("Transcript"));
     app.wait_for("label:Capture Screenshot")?;
     app.wait_for("label:Fullscreen (F)")?;
