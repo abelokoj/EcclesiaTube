@@ -90,7 +90,7 @@ ecclesia-tube-player-win = { path = "crates/player-win" }
 ecclesia-tube-platform = { path = "crates/platform" }
 ecclesia-tube-app = { path = "crates/app" }
 
-# Local release builds: compact dependency footprint (<= 20 MB MSI budget) with fast multi-core
+# Local release builds: compact dependency footprint (<= 30 MB MSI budget) with fast multi-core
 # thin LTO, full opt-level = 3 on Ecclesia Tube runtime crates, and `unwind` panics so NSH
 # catches component panics cleanly without terminating the application window.
 [profile.release]
@@ -98,9 +98,8 @@ opt-level = "z"
 lto = "thin"
 strip = true
 
-# Keep Ecclesia Tube's hot runtime crates at opt-level = 3 for maximum database, extraction,
-# enrichment, and native Direct2D libmpv playback performance while UI builders and dependencies
-# stay compact under the <= 20 MB MSI installer budget.
+# Keep Ecclesia Tube's own runtime crates at opt-level = 3 for maximum UI, database, extraction,
+# enrichment, and native Direct2D libmpv playback performance while dependencies stay compact.
 [profile.release.package.ecclesia-tube-core]
 opt-level = 3
 
@@ -117,6 +116,9 @@ opt-level = 3
 opt-level = 3
 
 [profile.release.package.ecclesia-tube-enrich]
+opt-level = 3
+
+[profile.release.package.ecclesia-tube-app]
 opt-level = 3
 
 # Maximum size compression for GitHub Releases (`cargo build --profile dist`).

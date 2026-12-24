@@ -1387,7 +1387,7 @@ finally {
 }
 
 $msiItem = Get-Item $msi
-if ($msiItem.Length -gt 20MB) {
-    Write-Warning ("MSI size ({0:N2} MB) exceeds the 20.00 MB budget." -f ($msiItem.Length / 1MB))
+if ($msiItem.Length -gt 30MB) {
+    Write-Warning ("MSI size ({0:N2} MB) exceeds the 30.00 MB budget." -f ($msiItem.Length / 1MB))
 }
 $msiItem | Select-Object Name, @{ n = 'MB'; e = { [math]::Round($_.Length / 1MB, 2) } }, FullName

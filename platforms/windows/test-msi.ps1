@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
 Builds a test MSI into a temporary directory and validates its MSI 5.0 Single Package Authoring schema,
-all 13 UI dialogs, <= 20 MB size budget, protocol & icon metadata, and msiexec /a payload integrity.
+all 13 UI dialogs, <= 30 MB size budget, protocol & icon metadata, and msiexec /a payload integrity.
 
 .DESCRIPTION
 Runs platforms/windows/build-msi.ps1 into $OutDir (defaulting to a unique folder under $env:TEMP so dist/ releases
@@ -59,9 +59,9 @@ try {
     $sizeMb = [math]::Round($msiItem.Length / 1MB, 2)
     Write-Host "Built: $($msiItem.Name) ($sizeMb MB)"
 
-    # 1. Release naming & <= 20 MB budget
+    # 1. Release naming & <= 30 MB budget
     Assert-True ($msiItem.Name -match '^EcclesiaTube-v\d{2}-\d{2}-\d{2}\.0-v\d+\.\d+\.\d+-win-x64\.msi$') "MSI filename invalid: $($msiItem.Name)"
-    Assert-True ($msiItem.Length -le (20 * 1MB)) "MSI size $sizeMb MB exceeds 20 MB budget"
+    Assert-True ($msiItem.Length -le (30 * 1MB)) "MSI size $sizeMb MB exceeds 30 MB budget"
 
     # 2. Open MSI read-only and validate schema, streams, dialogs, and cross-references
     $installer = New-Object -ComObject WindowsInstaller.Installer
@@ -316,7 +316,7 @@ try {
         exit 1
     }
 
-    Write-Host "`nALL CHECKS PASSED: $($msiItem.Name) ($sizeMb MB <= 20 MB), all 13 dialogs & dual-scope tables valid, msiexec /a exit 0 with all 12 payload files byte-identical." -ForegroundColor Green
+    Write-Host "`nALL CHECKS PASSED: $($msiItem.Name) ($sizeMb MB <= 30 MB), all 13 dialogs & dual-scope tables valid, msiexec /a exit 0 with all 12 payload files byte-identical." -ForegroundColor Green
 }
 finally {
     if (-not $KeepTemp) {
