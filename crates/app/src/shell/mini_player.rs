@@ -6,7 +6,7 @@ use ecclesia_tube_core::{
     MiniPlayerCorner, MuteMode, PlaybackState, PlayerEngineKind, ViewingMode,
 };
 use ecclesia_tube_player_win::VIDEO_SURFACE_COMPONENT_NAME;
-use nsh_base::{button, theme};
+use nsh_base::{SliderValue, button, slider, theme};
 use nsh_core::JsonValue;
 use nsh_core::desktop::{
     ResizeEdge, TitleBarControls, TitleBarOptions, TitleBarStyle, WindowAttributes, WindowKind,
@@ -57,7 +57,7 @@ pub(crate) fn docked_mini_player(store: AppStore) -> impl IntoElement {
             let (stage_w, stage_h) = size_tier.dimensions_px();
             let on_watch = matches!(store.current_route(), AppRoute::Watch(_));
             let drawer_clearance = if on_watch && store.context_drawer_open.get() {
-                392.0
+                store.context_drawer_width_px.get() + 20.0
             } else {
                 16.0
             };
@@ -176,9 +176,9 @@ pub(crate) fn docked_mini_player(store: AppStore) -> impl IntoElement {
                                 .items_center()
                                 .justify_center()
                                 .child(dynamic(move || {
-                                    let playing = store.playback.with(|p| {
-                                        matches!(p.state, PlaybackState::Playing)
-                                    });
+                                    let playing = store
+                                        .playback
+                                        .with(|p| matches!(p.state, PlaybackState::Playing));
                                     icon_svg(
                                         if playing { IconId::Pause } else { IconId::Play },
                                         palette_fn,
@@ -418,6 +418,9 @@ pub(crate) fn floating_pip_surface(store: AppStore) -> impl IntoElement {
             .with(|p| matches!(p.state, PlaybackState::Playing))
     });
     let muted_memo = computed(move || store.playback.with(|p| matches!(p.mute, MuteMode::Muted)));
+    let volume_memo = computed(move || store.playback.with(|p| f64::from(p.volume)));
+    let rate_memo = computed(move || store.playback.with(|p| p.playback_rate));
+    let pip_speed_open = signal(false);
     let clock_memo = computed(move || {
         (
             store.playback_pos_secs.get().max(0.0) as u64,
@@ -511,13 +514,56 @@ pub(crate) fn floating_pip_surface(store: AppStore) -> impl IntoElement {
                 .window_drag(true)
                 .justify_between()
                 .p_2()
-                // Top floating bar: title + Return to Watch + Close
+                // Top floating bar: Back-to-Tab on top-left, title chip, Close X on top-right
                 .child(
                     view()
                         .flex_row()
                         .items_center()
                         .justify_between()
                         .gap_2()
+                        .child(
+                            view().window_drag(false).child(
+                                button()
+                                    .accessibility_label("Return to Watch")
+                                    .on_press(move || {
+                                        store.pip_window_open.set(false);
+                                        if !matches!(store.current_route(), AppRoute::Watch(_))
+                                            && let Some(vid) =
+                                                store.watch_video.with_untracked(|v| {
+                                                    v.as_ref().map(|d| d.summary.id.clone())
+                                                })
+                                        {
+                                            store.navigate(AppRoute::Watch(vid));
+                                        }
+                                        store.focus_main_window();
+                                    })
+                                    .w(px(30.0))
+                                    .h(px(30.0))
+                                    .rounded_md()
+                                    .bg(move || {
+                                        theme()
+                                            .color("hud-scrim")
+                                            .unwrap_or_else(|| AdaptiveColor::from(black()))
+                                            .opacity(0.82)
+                                    })
+                                    .hover(|s| {
+                                        s.bg(move || {
+                                            theme()
+                                                .color("hud-scrim")
+                                                .unwrap_or_else(|| AdaptiveColor::from(black()))
+                                                .opacity(0.95)
+                                        })
+                                    })
+                                    .items_center()
+                                    .justify_center()
+                                    .child(icon_svg(
+                                        IconId::BackToTab,
+                                        palette_fn,
+                                        "hud-foreground",
+                                        16.0,
+                                    )),
+                            ),
+                        )
                         .child(
                             view()
                                 .flex_1()
@@ -529,7 +575,7 @@ pub(crate) fn floating_pip_surface(store: AppStore) -> impl IntoElement {
                                     theme()
                                         .color("hud-scrim")
                                         .unwrap_or_else(|| AdaptiveColor::from(black()))
-                                        .opacity(0.76)
+                                        .opacity(0.72)
                                 })
                                 .child(
                                     text(move || {
@@ -555,235 +601,413 @@ pub(crate) fn floating_pip_surface(store: AppStore) -> impl IntoElement {
                                 ),
                         )
                         .child(
-                            view()
-                                .flex_row()
-                                .items_center()
-                                .gap_1()
-                                .window_drag(false)
-                                .child(
-                                    button()
-                                        .accessibility_label("Return to Watch")
-                                        .on_press(move || {
-                                            store.pip_window_open.set(false);
-                                            if !matches!(store.current_route(), AppRoute::Watch(_))
-                                                && let Some(vid) =
-                                                    store.watch_video.with_untracked(|v| {
-                                                        v.as_ref().map(|d| d.summary.id.clone())
-                                                    })
-                                            {
-                                                store.navigate(AppRoute::Watch(vid));
-                                            }
-                                            store.focus_main_window();
-                                        })
-                                        .w(px(28.0))
-                                        .h(px(28.0))
-                                        .rounded_full()
-                                        .bg(move || {
-                                            theme()
-                                                .color("hud-scrim")
-                                                .unwrap_or_else(|| AdaptiveColor::from(black()))
-                                                .opacity(0.82)
-                                        })
-                                        .hover(|s| {
-                                            s.bg(move || {
-                                                theme()
-                                                    .color("hud-scrim")
-                                                    .unwrap_or_else(|| AdaptiveColor::from(black()))
-                                                    .opacity(0.95)
-                                            })
-                                        })
-                                        .items_center()
-                                        .justify_center()
-                                        .child(icon_svg(
-                                            IconId::WindowMaximize,
-                                            palette_fn,
-                                            "hud-foreground",
-                                            14.0,
-                                        )),
-                                )
-                                .child(
-                                    button()
-                                        .accessibility_label("Close Picture-in-Picture")
-                                        .on_press(move || store.pip_window_open.set(false))
-                                        .w(px(28.0))
-                                        .h(px(28.0))
-                                        .rounded_full()
-                                        .bg(move || {
-                                            theme()
-                                                .color("hud-scrim")
-                                                .unwrap_or_else(|| AdaptiveColor::from(black()))
-                                                .opacity(0.82)
-                                        })
-                                        .hover(|s| s.bg(move || theme().destructive))
-                                        .items_center()
-                                        .justify_center()
-                                        .child(icon_svg(
-                                            IconId::CloseSmall,
-                                            palette_fn,
-                                            "hud-foreground",
-                                            15.0,
-                                        )),
-                                ),
-                        ),
-                )
-                // Center transport controls: Seek -10s, Play/Pause, Seek +10s
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .justify_center()
-                        .gap_3()
-                        .child(
                             view().window_drag(false).child(
                                 button()
-                                    .accessibility_label("Seek backward 10 seconds")
-                                    .on_press(move || store.seek_by(-10.0))
-                                    .w(px(36.0))
-                                    .h(px(36.0))
-                                    .rounded_full()
+                                    .accessibility_label("Close Picture-in-Picture")
+                                    .on_press(move || store.pip_window_open.set(false))
+                                    .w(px(30.0))
+                                    .h(px(30.0))
+                                    .rounded_md()
                                     .bg(move || {
                                         theme()
                                             .color("hud-scrim")
                                             .unwrap_or_else(|| AdaptiveColor::from(black()))
-                                            .opacity(0.78)
+                                            .opacity(0.82)
                                     })
+                                    .hover(|s| s.bg(move || theme().destructive))
                                     .items_center()
                                     .justify_center()
                                     .child(icon_svg(
-                                        IconId::SkipBack,
+                                        IconId::CloseSmall,
                                         palette_fn,
                                         "hud-foreground",
-                                        18.0,
-                                    )),
-                            ),
-                        )
-                        .child(
-                            view().window_drag(false).child(
-                                button()
-                                    .accessibility_label("Play or pause PiP")
-                                    .on_press(move || store.toggle_play_pause())
-                                    .w(px(48.0))
-                                    .h(px(48.0))
-                                    .rounded_full()
-                                    .bg(move || {
-                                        theme()
-                                            .color("hud-scrim")
-                                            .unwrap_or_else(|| AdaptiveColor::from(black()))
-                                            .opacity(0.84)
-                                    })
-                                    .items_center()
-                                    .justify_center()
-                                    .child(dynamic(move || {
-                                        icon_svg(
-                                            if playing_memo.get() {
-                                                IconId::Pause
-                                            } else {
-                                                IconId::Play
-                                            },
-                                            palette_fn,
-                                            "hud-foreground",
-                                            24.0,
-                                        )
-                                    })),
-                            ),
-                        )
-                        .child(
-                            view().window_drag(false).child(
-                                button()
-                                    .accessibility_label("Seek forward 10 seconds")
-                                    .on_press(move || store.seek_by(10.0))
-                                    .w(px(36.0))
-                                    .h(px(36.0))
-                                    .rounded_full()
-                                    .bg(move || {
-                                        theme()
-                                            .color("hud-scrim")
-                                            .unwrap_or_else(|| AdaptiveColor::from(black()))
-                                            .opacity(0.78)
-                                    })
-                                    .items_center()
-                                    .justify_center()
-                                    .child(icon_svg(
-                                        IconId::SkipForward,
-                                        palette_fn,
-                                        "hud-foreground",
-                                        18.0,
+                                        16.0,
                                     )),
                             ),
                         ),
                 )
-                // Bottom bar: tabular timestamp + Mute + click-anywhere instant PiP seek bar
+                // Bottom sleek Cinema Modern PiP HUD: optional Speed popover, scrub bar, and
+                // single-row controls (`cur / dur` | `-5s / Play / +5s` | Volume + Speed + Fullscreen)
                 .child(
                     view()
                         .gap_1()
-                        .pr(px(20.0))
-                        .child(
-                            view()
-                                .flex_row()
-                                .items_center()
-                                .justify_between()
-                                .gap_2()
-                                .child(
-                                    view()
-                                        .px_2()
-                                        .py(px(2.0))
-                                        .rounded_sm()
-                                        .bg(move || {
-                                            theme()
-                                                .color("hud-scrim")
-                                                .unwrap_or_else(|| AdaptiveColor::from(black()))
-                                                .opacity(0.78)
-                                        })
-                                        .child(
-                                            text(move || {
-                                                let (pos_s, dur_s) = clock_memo.get();
-                                                SharedString::from(format!(
-                                                    "{} / {}",
-                                                    format_duration(pos_s),
-                                                    format_duration(dur_s),
-                                                ))
-                                            })
-                                            .text_xs()
-                                            .tabular_nums()
-                                            .text_color(move || {
-                                                theme()
-                                                    .color("hud-foreground")
-                                                    .unwrap_or_else(|| theme().primary_foreground)
-                                            }),
-                                        ),
-                                )
-                                .child(
-                                    view().window_drag(false).child(
-                                        button()
-                                            .accessibility_label("Toggle PiP mute")
-                                            .on_press(move || store.toggle_mute())
-                                            .w(px(28.0))
-                                            .h(px(28.0))
-                                            .rounded_full()
+                        .pr(px(22.0))
+                        .child(when(
+                            move || pip_speed_open.get(),
+                            move || {
+                                view()
+                                    .w_full()
+                                    .flex_row()
+                                    .justify_end()
+                                    .window_drag(false)
+                                    .child(
+                                        view()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_1()
+                                            .px_2()
+                                            .py_1()
+                                            .rounded_lg()
                                             .bg(move || {
                                                 theme()
                                                     .color("hud-scrim")
                                                     .unwrap_or_else(|| AdaptiveColor::from(black()))
-                                                    .opacity(0.82)
+                                                    .opacity(0.92)
                                             })
-                                            .items_center()
-                                            .justify_center()
-                                            .child(dynamic(move || {
-                                                icon_svg(
-                                                    if muted_memo.get() {
-                                                        IconId::VolumeMute
+                                            .children([0.5_f32, 0.75, 1.0, 1.25, 1.5, 2.0].map(
+                                                move |preset| {
+                                                    let label = if (preset - 1.0).abs() < 0.01 {
+                                                        "1x".to_owned()
+                                                    } else if (preset - 2.0).abs() < 0.01 {
+                                                        "2x".to_owned()
                                                     } else {
-                                                        IconId::VolumeHigh
-                                                    },
+                                                        format!("{preset}x")
+                                                    };
+                                                    let is_cur = move || {
+                                                        (rate_memo.get() - preset).abs() < 0.02
+                                                    };
+                                                    button()
+                                                        .on_press(move || {
+                                                            store.set_playback_rate(preset);
+                                                            pip_speed_open.set(false);
+                                                        })
+                                                        .px_2()
+                                                        .py(px(3.0))
+                                                        .rounded_sm()
+                                                        .bg(move || {
+                                                            if is_cur() {
+                                                                theme().primary
+                                                            } else {
+                                                                AdaptiveColor::TRANSPARENT
+                                                            }
+                                                        })
+                                                        .hover(|s| {
+                                                            s.bg(move || {
+                                                                theme()
+                                                                    .color("hud-foreground")
+                                                                    .unwrap_or_else(|| {
+                                                                        theme().primary_foreground
+                                                                    })
+                                                                    .opacity(0.22)
+                                                            })
+                                                        })
+                                                        .child(
+                                                            text(label)
+                                                                .text_xs()
+                                                                .font_weight(FontWeight::MEDIUM)
+                                                                .tabular_nums()
+                                                                .text_color(move || {
+                                                                    theme()
+                                                                        .color("hud-foreground")
+                                                                        .unwrap_or_else(|| {
+                                                                            theme()
+                                                                                .primary_foreground
+                                                                        })
+                                                                }),
+                                                        )
+                                                },
+                                            )),
+                                    )
+                            },
+                        ))
+                        .child(render_pip_seekbar(store))
+                        .child(
+                            view()
+                                .w_full()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .px_2()
+                                .py(px(4.0))
+                                .rounded_lg()
+                                .bg(move || {
+                                    theme()
+                                        .color("hud-scrim")
+                                        .unwrap_or_else(|| AdaptiveColor::from(black()))
+                                        .opacity(0.84)
+                                })
+                                // Left: current / duration tabular timestamp
+                                .child(
+                                    text(move || {
+                                        let (pos_s, dur_s) = clock_memo.get();
+                                        SharedString::from(format!(
+                                            "{} / {}",
+                                            format_duration(pos_s),
+                                            format_duration(dur_s),
+                                        ))
+                                    })
+                                    .text_xs()
+                                    .tabular_nums()
+                                    .text_color(move || {
+                                        theme()
+                                            .color("hud-foreground")
+                                            .unwrap_or_else(|| theme().primary_foreground)
+                                    }),
+                                )
+                                // Center: -5s / Play-Pause / +5s transport cluster
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_1()
+                                        .window_drag(false)
+                                        .child(
+                                            button()
+                                                .accessibility_label("Seek backward 5 seconds")
+                                                .on_press(move || store.seek_by(-5.0))
+                                                .w(px(28.0))
+                                                .h(px(28.0))
+                                                .rounded_full()
+                                                .hover(|s| {
+                                                    s.bg(move || {
+                                                        theme()
+                                                            .color("hud-foreground")
+                                                            .unwrap_or_else(|| {
+                                                                theme().primary_foreground
+                                                            })
+                                                            .opacity(0.18)
+                                                    })
+                                                })
+                                                .items_center()
+                                                .justify_center()
+                                                .child(icon_svg(
+                                                    IconId::SkipBack,
                                                     palette_fn,
                                                     "hud-foreground",
-                                                    16.0,
-                                                )
-                                            })),
-                                    ),
+                                                    15.0,
+                                                )),
+                                        )
+                                        .child(
+                                            button()
+                                                .accessibility_label("Play or pause PiP")
+                                                .on_press(move || store.toggle_play_pause())
+                                                .w(px(30.0))
+                                                .h(px(30.0))
+                                                .rounded_full()
+                                                .hover(|s| {
+                                                    s.bg(move || {
+                                                        theme()
+                                                            .color("hud-foreground")
+                                                            .unwrap_or_else(|| {
+                                                                theme().primary_foreground
+                                                            })
+                                                            .opacity(0.22)
+                                                    })
+                                                })
+                                                .items_center()
+                                                .justify_center()
+                                                .child(dynamic(move || {
+                                                    icon_svg(
+                                                        if playing_memo.get() {
+                                                            IconId::Pause
+                                                        } else {
+                                                            IconId::Play
+                                                        },
+                                                        palette_fn,
+                                                        "hud-foreground",
+                                                        18.0,
+                                                    )
+                                                })),
+                                        )
+                                        .child(
+                                            button()
+                                                .accessibility_label("Seek forward 5 seconds")
+                                                .on_press(move || store.seek_by(5.0))
+                                                .w(px(28.0))
+                                                .h(px(28.0))
+                                                .rounded_full()
+                                                .hover(|s| {
+                                                    s.bg(move || {
+                                                        theme()
+                                                            .color("hud-foreground")
+                                                            .unwrap_or_else(|| {
+                                                                theme().primary_foreground
+                                                            })
+                                                            .opacity(0.18)
+                                                    })
+                                                })
+                                                .items_center()
+                                                .justify_center()
+                                                .child(icon_svg(
+                                                    IconId::SkipForward,
+                                                    palette_fn,
+                                                    "hud-foreground",
+                                                    15.0,
+                                                )),
+                                        ),
+                                )
+                                // Right: Mute + inline Volume slider + Speed popover + Fullscreen
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_1()
+                                        .window_drag(false)
+                                        .child(
+                                            button()
+                                                .accessibility_label("Toggle PiP mute")
+                                                .on_press(move || store.toggle_mute())
+                                                .w(px(26.0))
+                                                .h(px(26.0))
+                                                .rounded_full()
+                                                .hover(|s| {
+                                                    s.bg(move || {
+                                                        theme()
+                                                            .color("hud-foreground")
+                                                            .unwrap_or_else(|| {
+                                                                theme().primary_foreground
+                                                            })
+                                                            .opacity(0.18)
+                                                    })
+                                                })
+                                                .items_center()
+                                                .justify_center()
+                                                .child(dynamic(move || {
+                                                    icon_svg(
+                                                        if muted_memo.get() {
+                                                            IconId::VolumeMute
+                                                        } else {
+                                                            IconId::VolumeHigh
+                                                        },
+                                                        palette_fn,
+                                                        "hud-foreground",
+                                                        15.0,
+                                                    )
+                                                })),
+                                        )
+                                        .child(
+                                            view().w(px(56.0)).child(
+                                                slider()
+                                                    .value(move || {
+                                                        Some(SliderValue::Single(volume_memo.get()))
+                                                    })
+                                                    .min(0.0)
+                                                    .max(1.0)
+                                                    .step(0.05)
+                                                    .accessibility_label("PiP volume")
+                                                    .on_change(move |next: &SliderValue| {
+                                                        store.set_volume(next.start() as f32);
+                                                    })
+                                                    .w_full()
+                                                    .track_style(|s| {
+                                                        s.h(px(16.0)).w_full().justify_center()
+                                                    })
+                                                    .indicator_style(|s| {
+                                                        s.h(px(3.0)).w_full().rounded_full().bg(
+                                                            move || {
+                                                                theme()
+                                                                    .color("hud-foreground")
+                                                                    .unwrap_or_else(|| {
+                                                                        theme().primary_foreground
+                                                                    })
+                                                                    .opacity(0.32)
+                                                            },
+                                                        )
+                                                    })
+                                                    .range_style(|s| {
+                                                        s.h_full().rounded_full().bg(move || {
+                                                            theme()
+                                                                .color("hud-foreground")
+                                                                .unwrap_or_else(|| {
+                                                                    theme().primary_foreground
+                                                                })
+                                                        })
+                                                    })
+                                                    .thumb_style(|s| {
+                                                        s.w(px(10.0)).h(px(10.0)).rounded_full().bg(
+                                                            move || {
+                                                                theme()
+                                                                    .color("hud-foreground")
+                                                                    .unwrap_or_else(|| {
+                                                                        theme().primary_foreground
+                                                                    })
+                                                            },
+                                                        )
+                                                    }),
+                                            ),
+                                        )
+                                        .child(
+                                            button()
+                                                .accessibility_label("PiP playback speed")
+                                                .on_press(move || {
+                                                    pip_speed_open.update(|v| *v = !*v);
+                                                })
+                                                .w(px(26.0))
+                                                .h(px(26.0))
+                                                .rounded_full()
+                                                .bg(move || {
+                                                    if pip_speed_open.get()
+                                                        || (rate_memo.get() - 1.0).abs() > 0.02
+                                                    {
+                                                        theme().primary
+                                                    } else {
+                                                        AdaptiveColor::TRANSPARENT
+                                                    }
+                                                })
+                                                .hover(|s| {
+                                                    s.bg(move || {
+                                                        theme()
+                                                            .color("hud-foreground")
+                                                            .unwrap_or_else(|| {
+                                                                theme().primary_foreground
+                                                            })
+                                                            .opacity(0.22)
+                                                    })
+                                                })
+                                                .items_center()
+                                                .justify_center()
+                                                .child(icon_svg(
+                                                    IconId::Speed,
+                                                    palette_fn,
+                                                    "hud-foreground",
+                                                    15.0,
+                                                )),
+                                        )
+                                        .child(
+                                            button()
+                                                .accessibility_label("Open in Fullscreen")
+                                                .on_press(move || {
+                                                    store.pip_window_open.set(false);
+                                                    if !matches!(
+                                                        store.current_route(),
+                                                        AppRoute::Watch(_)
+                                                    ) && let Some(vid) =
+                                                        store.watch_video.with_untracked(|v| {
+                                                            v.as_ref().map(|d| d.summary.id.clone())
+                                                        })
+                                                    {
+                                                        store.navigate(AppRoute::Watch(vid));
+                                                    }
+                                                    store.focus_main_window();
+                                                    if !store.is_fullscreen_untracked() {
+                                                        store.toggle_fullscreen();
+                                                    }
+                                                })
+                                                .w(px(26.0))
+                                                .h(px(26.0))
+                                                .rounded_full()
+                                                .hover(|s| {
+                                                    s.bg(move || {
+                                                        theme()
+                                                            .color("hud-foreground")
+                                                            .unwrap_or_else(|| {
+                                                                theme().primary_foreground
+                                                            })
+                                                            .opacity(0.18)
+                                                    })
+                                                })
+                                                .items_center()
+                                                .justify_center()
+                                                .child(icon_svg(
+                                                    IconId::Fullscreen,
+                                                    palette_fn,
+                                                    "hud-foreground",
+                                                    14.0,
+                                                )),
+                                        ),
                                 ),
-                        )
-                        .child(render_pip_seekbar(store)),
+                        ),
                 ),
         )
         // Layer 4 (Topmost in hit-testing): All 8 native OS resize edges & corners + visible

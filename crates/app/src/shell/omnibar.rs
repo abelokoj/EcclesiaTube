@@ -3,6 +3,7 @@
 
 use ecclesia_tube_core::{
     SearchDateFilter, SearchDurationFilter, SearchFeatureFilter, SearchSortOrder, SearchTypeFilter,
+    UiLayoutStyle,
 };
 use nsh_base::{button, input, theme};
 use nsh_core::prelude::*;
@@ -15,8 +16,6 @@ use crate::ui::icons::{IconId, ui_icon};
 
 /// Renders Zone 2 omnibar and its collapsible Search Filters strip.
 pub(crate) fn omnibar(store: AppStore) -> impl IntoElement {
-    let palette_fn = move || store.current_palette();
-    let icon_mode_fn = move || store.current_icon_mode();
     let toolbar_icon_px = move || (store.current_icon_size_px() * 0.78).clamp(16.0, 24.0);
 
     let search_hidden = move || {
@@ -28,258 +27,16 @@ pub(crate) fn omnibar(store: AppStore) -> impl IntoElement {
         .bg(move || theme().background)
         .border_b_1()
         .border_color(move || theme().border)
-        // Main 48 px toolbar row
-        .child(
-            view()
-                .w_full()
-                .min_h(px(48.0))
-                .px_3()
-                .py_1()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                // Left Sidebar toggle + Back / Forward / Refresh cluster
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap_1()
-                        .child(ui_scaled_icon_button(
-                            IconId::Sidebar,
-                            move || store.tr("palette.cmd.toggle_sidebar"),
-                            toolbar_icon_px,
-                            || false,
-                            palette_fn,
-                            icon_mode_fn,
-                            move || store.cycle_sidebar_mode(),
-                        ))
-                        .child(ui_scaled_icon_button(
-                            IconId::ArrowBack,
-                            move || store.tr("common.back"),
-                            toolbar_icon_px,
-                            || false,
-                            palette_fn,
-                            icon_mode_fn,
-                            move || store.go_back(),
-                        ))
-                        .child(ui_scaled_icon_button(
-                            IconId::ArrowForward,
-                            move || store.tr("common.forward"),
-                            toolbar_icon_px,
-                            || false,
-                            palette_fn,
-                            icon_mode_fn,
-                            move || store.go_forward(),
-                        ))
-                        .child(ui_scaled_icon_button(
-                            IconId::Refresh,
-                            move || store.tr("common.refresh"),
-                            toolbar_icon_px,
-                            || false,
-                            palette_fn,
-                            icon_mode_fn,
-                            move || store.refresh_feeds(),
-                        )),
-                )
-                // Unified Search & Direct URL input (flex_1 wrapper keeps trailing utilities flush-right)
-                .child(
-                    view()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .flex_row()
-                        .items_center()
-                        .child(when(
-                            move || !search_hidden(),
-                            move || {
-                                view()
-                                    .flex_1()
-                                    .max_w(px(680.0))
-                                    .flex_row()
-                                    .items_center()
-                                    .gap_1()
-                                    .child(
-                                        input()
-                                            .element_ref(&store.omnibar_input_ref)
-                                            .value(move || store.omnibar_text.get())
-                                            .on_change(move |next: &str| {
-                                                store.on_omnibar_input_change(next);
-                                            })
-                                            .on_submit(move |val: &str| {
-                                                store.search_suggestions_open.set(false);
-                                                store.submit_omnibar(val);
-                                            })
-                                            .placeholder(move || {
-                                                store.tr("nav.omnibar.placeholder").to_string()
-                                            })
-                                            .placeholder_color(|| color(theme().muted_foreground))
-                                            .caret_color(|| color(theme().primary))
-                                            .min_h(px(32.0))
-                                            .px_3()
-                                            .text_sm()
-                                            .text_color(move || theme().foreground)
-                                            .bg(move || theme().background)
-                                            .rounded(move || theme().radius)
-                                            .border_1()
-                                            .border_color(move || theme().input)
-                                            .focus(|s| s.border_color(move || theme().ring))
-                                            .flex_1(),
-                                    )
-                                    .child(ui_scaled_icon_button(
-                                        IconId::Search,
-                                        move || store.tr("search.title"),
-                                        toolbar_icon_px,
-                                        || false,
-                                        palette_fn,
-                                        icon_mode_fn,
-                                        move || {
-                                            store.search_suggestions_open.set(false);
-                                            let q = store.omnibar_text.get_untracked();
-                                            store.submit_omnibar(&q);
-                                        },
-                                    ))
-                                    .child(when(
-                                        move || !store.omnibar_text.with(|q| q.trim().is_empty()),
-                                        move || {
-                                            ui_scaled_icon_button(
-                                                IconId::Star,
-                                                move || store.tr("search.save_search"),
-                                                toolbar_icon_px,
-                                                || false,
-                                                palette_fn,
-                                                icon_mode_fn,
-                                                move || store.save_current_search(),
-                                            )
-                                        },
-                                    ))
-                                    .child(ui_scaled_icon_button(
-                                        IconId::Filter,
-                                        move || store.tr("search.filters"),
-                                        toolbar_icon_px,
-                                        move || store.search_filters_open.get(),
-                                        palette_fn,
-                                        icon_mode_fn,
-                                        move || {
-                                            store.search_filters_open.update(|open| *open = !*open);
-                                        },
-                                    ))
-                            },
-                        ))
-                        .child(when(search_hidden, || {
-                            ui_badge("Search hidden by Parental Lock", BadgeTone::Warning)
-                        })),
-                )
-                // Trailing utilities: Downloads, Focus Mode, Ctrl+K Command Palette, Settings
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap_1()
-                        .child(
-                            button()
-                                .accessibility_label(move || Some(store.tr("nav.downloads")))
-                                .on_press(move || store.navigate(AppRoute::Downloads))
-                                .flex_row()
-                                .items_center()
-                                .gap_1()
-                                .h(px(34.0))
-                                .px_2()
-                                .rounded(move || theme().radius)
-                                .hover(|s| s.bg(move || theme().accent))
-                                .focus_visible(|s| {
-                                    s.outline(px(2.0)).outline_color(move || theme().ring)
-                                })
-                                .child(ui_icon(
-                                    IconId::Downloads,
-                                    palette_fn,
-                                    icon_mode_fn,
-                                    "foreground",
-                                    toolbar_icon_px,
-                                ))
-                                .child(when(
-                                    move || store.downloads.with(|d| !d.is_empty()),
-                                    move || {
-                                        ui_badge(
-                                            move || {
-                                                SharedString::from(
-                                                    store.downloads.with(Vec::len).to_string(),
-                                                )
-                                            },
-                                            BadgeTone::Primary,
-                                        )
-                                    },
-                                )),
-                        )
-                        .child(ui_scaled_icon_button(
-                            IconId::FocusMode,
-                            move || store.tr("palette.cmd.toggle_focus_mode"),
-                            toolbar_icon_px,
-                            move || store.focus_mode.get(),
-                            palette_fn,
-                            icon_mode_fn,
-                            move || store.toggle_focus_mode(),
-                        ))
-                        .child(
-                            button()
-                                .accessibility_label(move || {
-                                    Some(store.tr("palette.cmd.open_palette"))
-                                })
-                                .on_press(move || store.command_palette_open.set(true))
-                                .flex_row()
-                                .items_center()
-                                .gap_2()
-                                .h(px(34.0))
-                                .px_2()
-                                .rounded(move || theme().radius)
-                                .border_1()
-                                .border_color(move || theme().border)
-                                .bg(move || theme().secondary)
-                                .hover(|s| s.bg(move || theme().accent))
-                                .focus_visible(|s| {
-                                    s.outline(px(2.0)).outline_color(move || theme().ring)
-                                })
-                                .child(ui_icon(
-                                    IconId::Command,
-                                    palette_fn,
-                                    icon_mode_fn,
-                                    "foreground",
-                                    toolbar_icon_px,
-                                ))
-                                .child(ui_keycap("Ctrl+K")),
-                        )
-                        .child(ui_scaled_icon_button(
-                            IconId::HelpCircle,
-                            move || store.tr("settings.shortcuts_modal_title"),
-                            toolbar_icon_px,
-                            move || store.shortcuts_modal_open.get(),
-                            palette_fn,
-                            icon_mode_fn,
-                            move || store.shortcuts_modal_open.update(|v| *v = !*v),
-                        ))
-                        .child(ui_scaled_icon_button(
-                            IconId::Settings,
-                            move || store.tr("nav.settings"),
-                            toolbar_icon_px,
-                            move || store.settings_window_open.get(),
-                            palette_fn,
-                            icon_mode_fn,
-                            move || store.open_settings(SettingsCategory::Appearance),
-                        ))
-                        .child(when(
-                            move || matches!(store.current_route(), AppRoute::Watch(_)),
-                            move || {
-                                ui_scaled_icon_button(
-                                    IconId::PanelRight,
-                                    move || store.tr("drawer.toggle"),
-                                    toolbar_icon_px,
-                                    move || store.context_drawer_open.get(),
-                                    palette_fn,
-                                    icon_mode_fn,
-                                    move || store.toggle_context_drawer(),
-                                )
-                            },
-                        )),
-                ),
-        )
+        // Main top toolbar row: Cinema Modern (airy 54 px + pill search) vs Classic Desktop (48 px)
+        .child(dynamic(move || {
+            let is_modern = store.ui_layout_style() == UiLayoutStyle::CinemaModern;
+            if is_modern {
+                render_cinema_modern_omnibar_row(store, toolbar_icon_px, search_hidden)
+                    .into_element()
+            } else {
+                render_classic_omnibar_row(store, toolbar_icon_px, search_hidden).into_element()
+            }
+        }))
         // Live opt-in Search Autocomplete Suggestions dropdown strip
         .child(when(
             move || {
@@ -352,6 +109,446 @@ pub(crate) fn omnibar(store: AppStore) -> impl IntoElement {
         .child(when(
             move || store.search_filters_open.get() && !search_hidden(),
             move || render_search_filters_bar(store),
+        ))
+}
+
+fn render_cinema_modern_omnibar_row(
+    store: AppStore,
+    toolbar_icon_px: impl Fn() -> f32 + Copy + 'static,
+    search_hidden: impl Fn() -> bool + Copy + 'static,
+) -> impl IntoElement {
+    let palette_fn = move || store.current_palette();
+    let icon_mode_fn = move || store.current_icon_mode();
+
+    view()
+        .w_full()
+        .min_h(px(54.0))
+        .px_3()
+        .py(px(6.0))
+        .flex_row()
+        .items_center()
+        .gap_3()
+        // Far-left Sidebar 3-click toggle + compact Back / Forward / Refresh
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .child(ui_scaled_icon_button(
+                    IconId::Sidebar,
+                    move || store.tr("palette.cmd.toggle_sidebar"),
+                    toolbar_icon_px,
+                    || false,
+                    palette_fn,
+                    icon_mode_fn,
+                    move || store.cycle_sidebar_mode(),
+                ))
+                .child(ui_scaled_icon_button(
+                    IconId::ArrowBack,
+                    move || store.tr("common.back"),
+                    toolbar_icon_px,
+                    || false,
+                    palette_fn,
+                    icon_mode_fn,
+                    move || store.go_back(),
+                ))
+                .child(ui_scaled_icon_button(
+                    IconId::ArrowForward,
+                    move || store.tr("common.forward"),
+                    toolbar_icon_px,
+                    || false,
+                    palette_fn,
+                    icon_mode_fn,
+                    move || store.go_forward(),
+                ))
+                .child(ui_scaled_icon_button(
+                    IconId::Refresh,
+                    move || store.tr("common.refresh"),
+                    toolbar_icon_px,
+                    || false,
+                    palette_fn,
+                    icon_mode_fn,
+                    move || store.refresh_feeds(),
+                )),
+        )
+        // Centered rounded-full pill search bar with integrated right-cap search trigger
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .child(when(
+                    move || !search_hidden(),
+                    move || {
+                        view()
+                            .flex_1()
+                            .max_w(px(620.0))
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                view()
+                                    .flex_1()
+                                    .h(px(38.0))
+                                    .flex_row()
+                                    .items_center()
+                                    .rounded_full()
+                                    .border_1()
+                                    .border_color(move || theme().input)
+                                    .bg(move || theme().background)
+                                    .overflow_hidden()
+                                    .child(
+                                        input()
+                                            .element_ref(&store.omnibar_input_ref)
+                                            .value(move || store.omnibar_text.get())
+                                            .on_change(move |next: &str| {
+                                                store.on_omnibar_input_change(next);
+                                            })
+                                            .on_submit(move |val: &str| {
+                                                store.search_suggestions_open.set(false);
+                                                store.submit_omnibar(val);
+                                            })
+                                            .placeholder(move || {
+                                                store.tr("nav.omnibar.placeholder").to_string()
+                                            })
+                                            .placeholder_color(|| color(theme().muted_foreground))
+                                            .caret_color(|| color(theme().primary))
+                                            .h_full()
+                                            .px_4()
+                                            .text_sm()
+                                            .text_color(move || theme().foreground)
+                                            .bg(AdaptiveColor::TRANSPARENT)
+                                            .flex_1(),
+                                    )
+                                    .child(
+                                        button()
+                                            .accessibility_label(move || {
+                                                Some(store.tr("search.title"))
+                                            })
+                                            .on_press(move || {
+                                                store.search_suggestions_open.set(false);
+                                                let q = store.omnibar_text.get_untracked();
+                                                store.submit_omnibar(&q);
+                                            })
+                                            .h_full()
+                                            .px_4()
+                                            .border_l_1()
+                                            .border_color(move || theme().border)
+                                            .bg(move || theme().secondary)
+                                            .hover(|s| s.bg(move || theme().accent))
+                                            .items_center()
+                                            .justify_center()
+                                            .child(ui_icon(
+                                                IconId::Search,
+                                                palette_fn,
+                                                icon_mode_fn,
+                                                "foreground",
+                                                toolbar_icon_px,
+                                            )),
+                                    ),
+                            )
+                            .child(when(
+                                move || !store.omnibar_text.with(|q| q.trim().is_empty()),
+                                move || {
+                                    ui_scaled_icon_button(
+                                        IconId::Star,
+                                        move || store.tr("search.save_search"),
+                                        toolbar_icon_px,
+                                        || false,
+                                        palette_fn,
+                                        icon_mode_fn,
+                                        move || store.save_current_search(),
+                                    )
+                                },
+                            ))
+                            .child(ui_scaled_icon_button(
+                                IconId::Filter,
+                                move || store.tr("search.filters"),
+                                toolbar_icon_px,
+                                move || store.search_filters_open.get(),
+                                palette_fn,
+                                icon_mode_fn,
+                                move || {
+                                    store.search_filters_open.update(|open| *open = !*open);
+                                },
+                            ))
+                    },
+                ))
+                .child(when(search_hidden, || {
+                    ui_badge("Search hidden by Parental Lock", BadgeTone::Warning)
+                })),
+        )
+        // Minimal right utilities + far-right Context Drawer toggle
+        .child(render_omnibar_trailing_utilities(
+            store,
+            toolbar_icon_px,
+            true,
+        ))
+}
+
+fn render_classic_omnibar_row(
+    store: AppStore,
+    toolbar_icon_px: impl Fn() -> f32 + Copy + 'static,
+    search_hidden: impl Fn() -> bool + Copy + 'static,
+) -> impl IntoElement {
+    let palette_fn = move || store.current_palette();
+    let icon_mode_fn = move || store.current_icon_mode();
+
+    view()
+        .w_full()
+        .min_h(px(48.0))
+        .px_3()
+        .py_1()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        // Left Sidebar toggle + Back / Forward / Refresh cluster
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .child(ui_scaled_icon_button(
+                    IconId::Sidebar,
+                    move || store.tr("palette.cmd.toggle_sidebar"),
+                    toolbar_icon_px,
+                    || false,
+                    palette_fn,
+                    icon_mode_fn,
+                    move || store.cycle_sidebar_mode(),
+                ))
+                .child(ui_scaled_icon_button(
+                    IconId::ArrowBack,
+                    move || store.tr("common.back"),
+                    toolbar_icon_px,
+                    || false,
+                    palette_fn,
+                    icon_mode_fn,
+                    move || store.go_back(),
+                ))
+                .child(ui_scaled_icon_button(
+                    IconId::ArrowForward,
+                    move || store.tr("common.forward"),
+                    toolbar_icon_px,
+                    || false,
+                    palette_fn,
+                    icon_mode_fn,
+                    move || store.go_forward(),
+                ))
+                .child(ui_scaled_icon_button(
+                    IconId::Refresh,
+                    move || store.tr("common.refresh"),
+                    toolbar_icon_px,
+                    || false,
+                    palette_fn,
+                    icon_mode_fn,
+                    move || store.refresh_feeds(),
+                )),
+        )
+        // Unified Search & Direct URL input
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex_row()
+                .items_center()
+                .child(when(
+                    move || !search_hidden(),
+                    move || {
+                        view()
+                            .flex_1()
+                            .max_w(px(680.0))
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                input()
+                                    .element_ref(&store.omnibar_input_ref)
+                                    .value(move || store.omnibar_text.get())
+                                    .on_change(move |next: &str| {
+                                        store.on_omnibar_input_change(next);
+                                    })
+                                    .on_submit(move |val: &str| {
+                                        store.search_suggestions_open.set(false);
+                                        store.submit_omnibar(val);
+                                    })
+                                    .placeholder(move || {
+                                        store.tr("nav.omnibar.placeholder").to_string()
+                                    })
+                                    .placeholder_color(|| color(theme().muted_foreground))
+                                    .caret_color(|| color(theme().primary))
+                                    .min_h(px(32.0))
+                                    .px_3()
+                                    .text_sm()
+                                    .text_color(move || theme().foreground)
+                                    .bg(move || theme().background)
+                                    .rounded(move || theme().radius)
+                                    .border_1()
+                                    .border_color(move || theme().input)
+                                    .focus(|s| s.border_color(move || theme().ring))
+                                    .flex_1(),
+                            )
+                            .child(ui_scaled_icon_button(
+                                IconId::Search,
+                                move || store.tr("search.title"),
+                                toolbar_icon_px,
+                                || false,
+                                palette_fn,
+                                icon_mode_fn,
+                                move || {
+                                    store.search_suggestions_open.set(false);
+                                    let q = store.omnibar_text.get_untracked();
+                                    store.submit_omnibar(&q);
+                                },
+                            ))
+                            .child(when(
+                                move || !store.omnibar_text.with(|q| q.trim().is_empty()),
+                                move || {
+                                    ui_scaled_icon_button(
+                                        IconId::Star,
+                                        move || store.tr("search.save_search"),
+                                        toolbar_icon_px,
+                                        || false,
+                                        palette_fn,
+                                        icon_mode_fn,
+                                        move || store.save_current_search(),
+                                    )
+                                },
+                            ))
+                            .child(ui_scaled_icon_button(
+                                IconId::Filter,
+                                move || store.tr("search.filters"),
+                                toolbar_icon_px,
+                                move || store.search_filters_open.get(),
+                                palette_fn,
+                                icon_mode_fn,
+                                move || {
+                                    store.search_filters_open.update(|open| *open = !*open);
+                                },
+                            ))
+                    },
+                ))
+                .child(when(search_hidden, || {
+                    ui_badge("Search hidden by Parental Lock", BadgeTone::Warning)
+                })),
+        )
+        .child(render_omnibar_trailing_utilities(
+            store,
+            toolbar_icon_px,
+            false,
+        ))
+}
+
+fn render_omnibar_trailing_utilities(
+    store: AppStore,
+    toolbar_icon_px: impl Fn() -> f32 + Copy + 'static,
+    pill_command: bool,
+) -> impl IntoElement {
+    let palette_fn = move || store.current_palette();
+    let icon_mode_fn = move || store.current_icon_mode();
+
+    view()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .child(
+            button()
+                .accessibility_label(move || Some(store.tr("nav.downloads")))
+                .on_press(move || store.navigate(AppRoute::Downloads))
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .h(px(34.0))
+                .px_2()
+                .rounded(move || theme().radius)
+                .hover(|s| s.bg(move || theme().accent))
+                .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
+                .child(ui_icon(
+                    IconId::Downloads,
+                    palette_fn,
+                    icon_mode_fn,
+                    "foreground",
+                    toolbar_icon_px,
+                ))
+                .child(when(
+                    move || store.downloads.with(|d| !d.is_empty()),
+                    move || {
+                        ui_badge(
+                            move || SharedString::from(store.downloads.with(Vec::len).to_string()),
+                            BadgeTone::Primary,
+                        )
+                    },
+                )),
+        )
+        .child(ui_scaled_icon_button(
+            IconId::FocusMode,
+            move || store.tr("palette.cmd.toggle_focus_mode"),
+            toolbar_icon_px,
+            move || store.focus_mode.get(),
+            palette_fn,
+            icon_mode_fn,
+            move || store.toggle_focus_mode(),
+        ))
+        .child(
+            button()
+                .accessibility_label(move || Some(store.tr("palette.cmd.open_palette")))
+                .on_press(move || store.command_palette_open.set(true))
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .h(px(34.0))
+                .when(pill_command, |b| b.px_3().rounded_full())
+                .when(!pill_command, |b| {
+                    b.px_2()
+                        .rounded(move || theme().radius)
+                        .border_1()
+                        .border_color(move || theme().border)
+                })
+                .bg(move || theme().secondary)
+                .hover(|s| s.bg(move || theme().accent))
+                .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
+                .child(ui_icon(
+                    IconId::Command,
+                    palette_fn,
+                    icon_mode_fn,
+                    "foreground",
+                    toolbar_icon_px,
+                ))
+                .child(ui_keycap("Ctrl+K")),
+        )
+        .child(ui_scaled_icon_button(
+            IconId::HelpCircle,
+            move || store.tr("settings.shortcuts_modal_title"),
+            toolbar_icon_px,
+            move || store.shortcuts_modal_open.get(),
+            palette_fn,
+            icon_mode_fn,
+            move || store.shortcuts_modal_open.update(|v| *v = !*v),
+        ))
+        .child(ui_scaled_icon_button(
+            IconId::Settings,
+            move || store.tr("nav.settings"),
+            toolbar_icon_px,
+            move || store.settings_window_open.get(),
+            palette_fn,
+            icon_mode_fn,
+            move || store.open_settings(SettingsCategory::Appearance),
+        ))
+        .child(when(
+            move || matches!(store.current_route(), AppRoute::Watch(_)),
+            move || {
+                ui_scaled_icon_button(
+                    IconId::PanelRight,
+                    move || store.tr("drawer.toggle"),
+                    toolbar_icon_px,
+                    move || store.context_drawer_open.get(),
+                    palette_fn,
+                    icon_mode_fn,
+                    move || store.toggle_context_drawer(),
+                )
+            },
         ))
 }
 

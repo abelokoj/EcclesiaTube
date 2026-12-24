@@ -251,3 +251,41 @@ pub enum LayoutDensity {
     /// Extra breathing room for large monitors.
     Spacious,
 }
+
+/// Top-level interface layout style selectable across Watch, Browse, Channel, Library, and Settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum UiLayoutStyle {
+    /// Refined borderless cinema-first layout with soft pills and floating card studio settings (default).
+    #[default]
+    CinemaModern,
+    /// Classic structured desktop shell layout with bordered cards and traditional Watch framing.
+    ClassicDesktop,
+}
+
+impl UiLayoutStyle {
+    /// All selectable interface layout styles in Settings display order.
+    pub const ALL: [Self; 2] = [Self::CinemaModern, Self::ClassicDesktop];
+
+    /// Human-readable display label for settings pickers and quick-switch toggles.
+    #[must_use]
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::CinemaModern => "Cinema Modern",
+            Self::ClassicDesktop => "Classic Desktop",
+        }
+    }
+
+    /// Concise description summarizing each interface layout style.
+    #[must_use]
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::CinemaModern => {
+                "Airy borderless cinema layout with pill actions and floating card studio settings."
+            }
+            Self::ClassicDesktop => {
+                "Structured desktop shell layout with bordered cards and classic Watch framing."
+            }
+        }
+    }
+}

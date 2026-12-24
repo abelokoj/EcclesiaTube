@@ -1,12 +1,16 @@
 //! Browse views: Subscriptions feed (`Videos`/`Shorts`/`Live`/`Posts`), Subscribed Channels
 //! & Nested Folder tree manager, Live Explore (`Trending`/`Popular` + categories + region),
 //! Live Global Search with pagination & Saved Searches, and Live Hashtag feed view.
+//!
+//! Adapts seamlessly between `UiLayoutStyle::CinemaModern` (default airy borderless `16:9`
+//! cards and solid/soft pill chips) and `UiLayoutStyle::ClassicDesktop` (structured bordered
+//! desktop cards and classic segmented pills).
 
 use std::collections::{HashMap, HashSet};
 
 use ecclesia_tube_core::{
     ChannelId, DistractionSettings, FeedItem, FeedKind, FilterSurface, FolderId, SearchResultItem,
-    ShortsBehavior, Subscription, VideoSummary,
+    ShortsBehavior, Subscription, UiLayoutStyle, VideoSummary,
 };
 use nsh_base::{button, theme};
 use nsh_core::prelude::*;
@@ -15,10 +19,11 @@ use crate::state::{
     AppRoute, AppStore, BrowseLayout, ExploreTab, FeedSort, FolderTreeRow, SettingsCategory,
 };
 use crate::ui::components::{
-    BadgeTone, ButtonVariant, ControlSize, PillState, UiVideoCardCallbacks, UiVideoCardExtras,
-    format_compact_count, format_display_title, format_duration, ui_badge, ui_button,
-    ui_empty_state, ui_icon_button, ui_input, ui_pill_toggle, ui_section_header, ui_separator,
-    ui_surface, ui_video_card_rich,
+    BadgeTone, ButtonVariant, ControlSize, UiVideoCardCallbacks, UiVideoCardExtras,
+    format_compact_count, format_display_title, format_duration, ui_badge,
+    ui_borderless_icon_tooltip_button, ui_button, ui_empty_state, ui_icon_button, ui_input,
+    ui_section_header, ui_separator, ui_soft_pill_button, ui_solid_pill_button, ui_surface,
+    ui_video_card_rich,
 };
 use crate::ui::icons::{IconId, icon_svg, ui_icon};
 
@@ -30,6 +35,7 @@ pub(crate) fn subscriptions_view(store: AppStore) -> impl IntoElement {
     let icon_mode_fn = move || store.current_icon_mode();
     let distraction_memo = computed(move || store.settings.with(|s| s.distraction.clone()));
     let subs_prefs_memo = computed(move || store.settings.with(|s| s.subscriptions.clone()));
+    let layout_style_memo = computed(move || store.ui_layout_style());
 
     let filtered_feed = computed(move || {
         let active_kind = store.browse_feed_tab.get();
@@ -41,8 +47,6 @@ pub(crate) fn subscriptions_view(store: AppStore) -> impl IntoElement {
         let folders = store.folders.get();
         let memberships = store.channel_folder_memberships.get();
 
-        // Collect selected folder and all nested descendant folders so parent folder views
-        // include channels assigned to subfolders as well.
         let folder_scope: HashSet<FolderId> = if let Some(ref root_fid) = selected_folder {
             collect_descendant_folders(root_fid, &folders)
         } else {
@@ -79,8 +83,6 @@ pub(crate) fn subscriptions_view(store: AppStore) -> impl IntoElement {
             .filter(|item| store.should_show_video(&item.video, FilterSurface::SubscriptionsFeed))
             .collect();
 
-        // Always sort newest-first before applying per-channel latest caps so we keep the
-        // freshest uploads from each channel.
         if subs_prefs.only_show_latest_from_channel {
             filtered.sort_by_key(|a| std::cmp::Reverse(a.video.published_unix));
             let limit = subs_prefs.latest_per_channel_limit.max(1) as usize;
@@ -148,12 +150,23 @@ pub(crate) fn subscriptions_view(store: AppStore) -> impl IntoElement {
                                 icon_mode_fn,
                                 move || store.browse_layout.set(BrowseLayout::List),
                             ))
-                            .child(ui_button(
-                                move || store.tr("common.refresh"),
-                                ButtonVariant::Secondary,
-                                ControlSize::Sm,
-                                move || store.refresh_feeds(),
-                            )),
+                            .child(dynamic(move || {
+                                if layout_style_memo.get() == UiLayoutStyle::CinemaModern {
+                                    ui_soft_pill_button(
+                                        move || store.tr("common.refresh"),
+                                        move || store.refresh_feeds(),
+                                    )
+                                    .into_element()
+                                } else {
+                                    ui_button(
+                                        move || store.tr("common.refresh"),
+                                        ButtonVariant::Secondary,
+                                        ControlSize::Sm,
+                                        move || store.refresh_feeds(),
+                                    )
+                                    .into_element()
+                                }
+                            })),
                     ),
             )
             // Active nested folder scope banner
@@ -173,7 +186,7 @@ pub(crate) fn subscriptions_view(store: AppStore) -> impl IntoElement {
                         .gap_2()
                         .px_3()
                         .py_2()
-                        .rounded(move || theme().radius)
+                        .rounded_xl()
                         .bg(move || theme().accent)
                         .border_1()
                         .border_color(move || theme().border)
@@ -211,7 +224,7 @@ pub(crate) fn subscriptions_view(store: AppStore) -> impl IntoElement {
                             .flex_row()
                             .flex_wrap()
                             .items_center()
-                            .gap_1()
+                            .gap_2()
                             .child(when(
                                 move || {
                                     !store
@@ -262,17 +275,13 @@ pub(crate) fn subscriptions_view(store: AppStore) -> impl IntoElement {
                             .child(feed_sort_pill(store, "Longest", FeedSort::Longest))
                             .child(feed_sort_pill(store, "Shortest", FeedSort::Shortest))
                             .child(feed_sort_pill(store, "Title", FeedSort::Title))
-                            .child(ui_pill_toggle(
+                            .child(styled_filter_chip(
+                                store,
                                 "Latest / Channel",
                                 move || {
-                                    if store
+                                    store
                                         .settings
                                         .with(|s| s.subscriptions.only_show_latest_from_channel)
-                                    {
-                                        PillState::Selected
-                                    } else {
-                                        PillState::Inactive
-                                    }
                                 },
                                 move || {
                                     store.update_settings(|s| {
@@ -281,17 +290,13 @@ pub(crate) fn subscriptions_view(store: AppStore) -> impl IntoElement {
                                     });
                                 },
                             ))
-                            .child(ui_pill_toggle(
+                            .child(styled_filter_chip(
+                                store,
                                 "Hide Watched",
                                 move || {
-                                    if store
+                                    store
                                         .settings
                                         .with(|s| s.distraction.hide_watched_in_feeds)
-                                    {
-                                        PillState::Selected
-                                    } else {
-                                        PillState::Inactive
-                                    }
                                 },
                                 move || {
                                     store.update_settings(|s| {
@@ -323,7 +328,7 @@ pub(crate) fn subscriptions_view(store: AppStore) -> impl IntoElement {
                         .gap_3()
                         .px_3()
                         .py_2()
-                        .rounded(move || theme().radius)
+                        .rounded_xl()
                         .border_1()
                         .border_color(move || theme().destructive)
                         .bg(move || theme().card)
@@ -386,10 +391,8 @@ pub(crate) fn subscriptions_view(store: AppStore) -> impl IntoElement {
                     view()
                         .px_3()
                         .py_2()
-                        .rounded(move || theme().radius)
+                        .rounded_xl()
                         .bg(move || theme().secondary)
-                        .border_1()
-                        .border_color(move || theme().border)
                         .child(
                             text(msg)
                                 .text_xs()
@@ -399,7 +402,12 @@ pub(crate) fn subscriptions_view(store: AppStore) -> impl IntoElement {
             }))
             // Feed items (Grid or List, with optional "New since last visit" divider)
             .child(dynamic(move || {
-                render_filtered_feed(store, filtered_feed, distraction_memo)
+                render_filtered_feed(
+                    store,
+                    filtered_feed,
+                    distraction_memo,
+                    layout_style_memo,
+                )
             })),
     )
 }
@@ -429,9 +437,11 @@ fn render_filtered_feed(
     store: AppStore,
     filtered_feed: Memo<Vec<FeedItem>>,
     distraction_memo: Memo<DistractionSettings>,
+    layout_style_memo: Memo<UiLayoutStyle>,
 ) -> AnyElement {
     let palette_fn = move || store.current_palette();
     let layout = store.browse_layout.get();
+    let layout_style = layout_style_memo.get();
     let distraction = distraction_memo.get();
     let show_divider = store
         .settings
@@ -470,8 +480,6 @@ fn render_filtered_feed(
         .into_element();
     }
 
-    // Determine "last visit" cutoff from the most recent watched history entry (or 24h prior to
-    // the newest upload) when `show_new_since_last_visit_divider` is enabled.
     let last_visit_cutoff: Option<i64> = if show_divider {
         store
             .history
@@ -493,7 +501,13 @@ fn render_filtered_feed(
         if !newer.is_empty() && !earlier.is_empty() {
             return view()
                 .gap_4()
-                .child(render_feed_items_group(store, newer, layout, &distraction))
+                .child(render_feed_items_group(
+                    store,
+                    newer,
+                    layout,
+                    layout_style,
+                    &distraction,
+                ))
                 .child(
                     view()
                         .flex_row()
@@ -508,25 +522,28 @@ fn render_filtered_feed(
                     store,
                     earlier,
                     layout,
+                    layout_style,
                     &distraction,
                 ))
                 .into_element();
         }
         let combined = if newer.is_empty() { earlier } else { newer };
-        return render_feed_items_group(store, combined, layout, &distraction);
+        return render_feed_items_group(store, combined, layout, layout_style, &distraction);
     }
 
-    render_feed_items_group(store, filtered, layout, &distraction)
+    render_feed_items_group(store, filtered, layout, layout_style, &distraction)
 }
 
 fn render_feed_items_group(
     store: AppStore,
     items: Vec<FeedItem>,
     layout: BrowseLayout,
+    layout_style: UiLayoutStyle,
     distraction: &DistractionSettings,
 ) -> AnyElement {
     let palette_fn = move || store.current_palette();
     let icon_mode_fn = move || store.current_icon_mode();
+    let is_modern = layout_style == UiLayoutStyle::CinemaModern;
     let hide_uploader = store
         .settings
         .with_untracked(|s| s.parental.hide_uploader_names)
@@ -534,9 +551,14 @@ fn render_feed_items_group(
 
     match layout {
         BrowseLayout::Grid => {
-            let mut grid = view().flex_row().flex_wrap().gap_4();
+            let mut grid = view().flex_row().flex_wrap().gap_5();
             for item in items {
-                grid = grid.child(render_video_card(store, item.video, distraction));
+                grid = grid.child(render_video_card(
+                    store,
+                    item.video,
+                    layout_style,
+                    distraction,
+                ));
             }
             grid.into_element()
         }
@@ -572,8 +594,19 @@ fn render_feed_items_group(
                         .unwrap_or_else(|| "--:--".to_owned())
                 };
                 let in_pl = store.is_video_in_any_playlist(&v.id);
+                let thumb_url = v.thumbnail_url.clone();
+                let blur_thumbs = distraction.blur_thumbnails;
 
-                list_col = list_col.child(
+                let row_container = if is_modern {
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .p_2()
+                        .rounded_xl()
+                        .bg(move || theme().card)
+                } else {
                     view()
                         .flex_row()
                         .items_center()
@@ -584,6 +617,10 @@ fn render_feed_items_group(
                         .border_1()
                         .border_color(move || theme().border)
                         .bg(move || theme().card)
+                };
+
+                list_col = list_col.child(
+                    row_container
                         .child(
                             button()
                                 .flex_1()
@@ -591,7 +628,63 @@ fn render_feed_items_group(
                                 .items_center()
                                 .gap_3()
                                 .on_press(move || store.open_watch(v_watch.clone()))
-                                .child(ui_badge(dur, BadgeTone::Neutral))
+                                .child(if is_modern {
+                                    view()
+                                        .w(px(128.0))
+                                        .h(px(72.0))
+                                        .rounded_lg()
+                                        .overflow_hidden()
+                                        .relative()
+                                        .bg(move || {
+                                            theme()
+                                                .color("video-stage")
+                                                .unwrap_or_else(|| AdaptiveColor::from(black()))
+                                        })
+                                        .child(match (thumb_url, blur_thumbs) {
+                                            (Some(url), false) => Some(
+                                                image(url)
+                                                    .absolute()
+                                                    .inset_0()
+                                                    .w_full()
+                                                    .h_full()
+                                                    .object_fit(ResizeMode::Cover),
+                                            ),
+                                            _ => None,
+                                        })
+                                        .child(
+                                            view()
+                                                .absolute()
+                                                .bottom_1()
+                                                .right_1()
+                                                .px(px(5.0))
+                                                .py(px(1.0))
+                                                .rounded_sm()
+                                                .bg(move || {
+                                                    theme()
+                                                        .color("hud-scrim")
+                                                        .unwrap_or_else(|| {
+                                                            AdaptiveColor::from(black())
+                                                        })
+                                                        .opacity(0.88)
+                                                })
+                                                .child(
+                                                    text(dur)
+                                                        .text_xs()
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .tabular_nums()
+                                                        .text_color(move || {
+                                                            theme()
+                                                                .color("hud-foreground")
+                                                                .unwrap_or_else(|| {
+                                                                    theme().primary_foreground
+                                                                })
+                                                        }),
+                                                ),
+                                        )
+                                        .into_element()
+                                } else {
+                                    ui_badge(dur, BadgeTone::Neutral).into_element()
+                                })
                                 .child(
                                     view()
                                         .flex_1()
@@ -604,8 +697,8 @@ fn render_feed_items_group(
                                                 .child(
                                                     text(title)
                                                         .text_sm()
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .number_of_lines(1u32)
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .number_of_lines(2u32)
                                                         .text_color(move || {
                                                             theme().card_foreground
                                                         }),
@@ -780,15 +873,10 @@ pub(crate) fn channels_view(store: AppStore) -> impl IntoElement {
                                                 .text_xs()
                                                 .text_color(move || theme().muted_foreground),
                                         )
-                                        .child(ui_pill_toggle(
+                                        .child(styled_filter_chip(
+                                            store,
                                             "Root (Top Level)",
-                                            move || {
-                                                if new_folder_parent.get().is_none() {
-                                                    PillState::Selected
-                                                } else {
-                                                    PillState::Inactive
-                                                }
-                                            },
+                                            move || new_folder_parent.get().is_none(),
                                             move || new_folder_parent.set(None),
                                         ))
                                         .child(dynamic(move || {
@@ -800,15 +888,10 @@ pub(crate) fn channels_view(store: AppStore) -> impl IntoElement {
                                                 let is_sel = current_parent.as_ref() == Some(&fid);
                                                 let prefix = "  ".repeat(row.depth);
                                                 let label = format!("{prefix}{}", row.folder.name);
-                                                strip = strip.child(ui_pill_toggle(
+                                                strip = strip.child(styled_filter_chip(
+                                                    store,
                                                     SharedString::from(label),
-                                                    move || {
-                                                        if is_sel {
-                                                            PillState::Selected
-                                                        } else {
-                                                            PillState::Inactive
-                                                        }
-                                                    },
+                                                    move || is_sel,
                                                     move || {
                                                         new_folder_parent.set(Some(fid.clone()));
                                                     },
@@ -926,7 +1009,7 @@ pub(crate) fn channels_view(store: AppStore) -> impl IntoElement {
                                     .gap_2()
                                     .px_3()
                                     .py_2()
-                                    .rounded_md()
+                                    .rounded_lg()
                                     .border_1()
                                     .border_color(move || {
                                         if is_selected {
@@ -1090,9 +1173,15 @@ pub(crate) fn channels_view(store: AppStore) -> impl IntoElement {
                         view()
                             .gap_2()
                             .p_3()
-                            .rounded_lg()
+                            .rounded_xl()
                             .border_1()
-                            .border_color(move || theme().border)
+                            .border_color(move || {
+                                if store.ui_layout_style() == UiLayoutStyle::CinemaModern {
+                                    AdaptiveColor::TRANSPARENT
+                                } else {
+                                    theme().border
+                                }
+                            })
                             .bg(move || theme().card)
                             .child(
                                 view()
@@ -1170,10 +1259,9 @@ pub(crate) fn channels_view(store: AppStore) -> impl IntoElement {
                                                         ButtonVariant::Secondary,
                                                         ControlSize::Sm,
                                                         move || {
-                                                            let cid = sub_sig
-                                                                .with_untracked(|s| {
-                                                                    s.channel_id.clone()
-                                                                });
+                                                            let cid = sub_sig.with_untracked(|s| {
+                                                                s.channel_id.clone()
+                                                            });
                                                             assigning_channel_id.update(|cur| {
                                                                 if cur.as_ref() == Some(&cid) {
                                                                     *cur = None;
@@ -1281,11 +1369,7 @@ pub(crate) fn channels_view(store: AppStore) -> impl IntoElement {
                                     return None;
                                 }
 
-                                let mut strip = view()
-                                    .flex_row()
-                                    .flex_wrap()
-                                    .items_center()
-                                    .gap_1();
+                                let mut strip = view().flex_row().flex_wrap().items_center().gap_1();
                                 if is_editing {
                                     strip = strip.child(
                                         text("Assign to folders:")
@@ -1298,15 +1382,10 @@ pub(crate) fn channels_view(store: AppStore) -> impl IntoElement {
                                         let is_in = assigned.contains(&fid);
                                         let indent = "  ".repeat(row.depth);
                                         let label = format!("{indent}{}", row.folder.name);
-                                        strip = strip.child(ui_pill_toggle(
+                                        strip = strip.child(styled_filter_chip(
+                                            store,
                                             SharedString::from(label),
-                                            move || {
-                                                if is_in {
-                                                    PillState::Selected
-                                                } else {
-                                                    PillState::Inactive
-                                                }
-                                            },
+                                            move || is_in,
                                             move || {
                                                 if is_in {
                                                     store
@@ -1414,27 +1493,17 @@ pub(crate) fn explore_view(store: AppStore) -> impl IntoElement {
                         view()
                             .flex_row()
                             .items_center()
-                            .gap_1()
-                            .child(ui_pill_toggle(
+                            .gap_2()
+                            .child(styled_filter_chip(
+                                store,
                                 "Trending",
-                                move || {
-                                    if store.explore_tab.get() == ExploreTab::Trending {
-                                        PillState::Selected
-                                    } else {
-                                        PillState::Inactive
-                                    }
-                                },
+                                move || store.explore_tab.get() == ExploreTab::Trending,
                                 move || store.set_explore_tab(ExploreTab::Trending),
                             ))
-                            .child(ui_pill_toggle(
+                            .child(styled_filter_chip(
+                                store,
                                 "Popular",
-                                move || {
-                                    if store.explore_tab.get() == ExploreTab::Popular {
-                                        PillState::Selected
-                                    } else {
-                                        PillState::Inactive
-                                    }
-                                },
+                                move || store.explore_tab.get() == ExploreTab::Popular,
                                 move || store.set_explore_tab(ExploreTab::Popular),
                             )),
                     )
@@ -1445,15 +1514,10 @@ pub(crate) fn explore_view(store: AppStore) -> impl IntoElement {
                             .items_center()
                             .gap_1()
                             .children(EXPLORE_CATEGORIES.into_iter().map(move |cat| {
-                                ui_pill_toggle(
+                                styled_filter_chip(
+                                    store,
                                     cat,
-                                    move || {
-                                        if active_category.get() == cat {
-                                            PillState::Selected
-                                        } else {
-                                            PillState::Inactive
-                                        }
-                                    },
+                                    move || active_category.get() == cat,
                                     move || active_category.set(cat),
                                 )
                             })),
@@ -1464,7 +1528,7 @@ pub(crate) fn explore_view(store: AppStore) -> impl IntoElement {
                     view()
                         .px_3()
                         .py_2()
-                        .rounded(move || theme().radius)
+                        .rounded_xl()
                         .border_1()
                         .border_color(move || theme().destructive)
                         .bg(move || theme().card)
@@ -1487,6 +1551,7 @@ pub(crate) fn explore_view(store: AppStore) -> impl IntoElement {
                 }
 
                 let selected_cat = active_category.get();
+                let layout_style = store.ui_layout_style();
                 let distraction = store.settings.with(|s| s.distraction.clone());
                 let items: Vec<VideoSummary> = store
                     .explore_items
@@ -1537,9 +1602,9 @@ pub(crate) fn explore_view(store: AppStore) -> impl IntoElement {
                     .into_element();
                 }
 
-                let mut grid = view().flex_row().flex_wrap().gap_4();
+                let mut grid = view().flex_row().flex_wrap().gap_5();
                 for video in items {
-                    grid = grid.child(render_video_card(store, video, &distraction));
+                    grid = grid.child(render_video_card(store, video, layout_style, &distraction));
                 }
                 grid.into_element()
             })),
@@ -1661,18 +1726,22 @@ pub(crate) fn search_results_view(store: AppStore) -> impl IntoElement {
                         },
                         Some(store.tr("search.live_subtitle")),
                     ))
-                    .child(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .child(ui_button(
+                    .child(dynamic(move || {
+                        if store.ui_layout_style() == UiLayoutStyle::CinemaModern {
+                            ui_soft_pill_button("Save Current Search", move || {
+                                store.save_current_search();
+                            })
+                            .into_element()
+                        } else {
+                            ui_button(
                                 "Save Current Search",
                                 ButtonVariant::Secondary,
                                 ControlSize::Sm,
                                 move || store.save_current_search(),
-                            )),
-                    ),
+                            )
+                            .into_element()
+                        }
+                    })),
             )
             // Saved Searches strip (persisted in SQLite v3)
             .child(when(
@@ -1706,9 +1775,7 @@ pub(crate) fn search_results_view(store: AppStore) -> impl IntoElement {
                                         .flex_row()
                                         .items_center()
                                         .rounded_full()
-                                        .border_1()
-                                        .border_color(move || theme().border)
-                                        .bg(move || theme().card)
+                                        .bg(move || theme().secondary)
                                         .child(ui_button(
                                             SharedString::from(saved.label),
                                             ButtonVariant::Ghost,
@@ -1777,7 +1844,7 @@ pub(crate) fn search_results_view(store: AppStore) -> impl IntoElement {
                     view()
                         .px_3()
                         .py_2()
-                        .rounded(move || theme().radius)
+                        .rounded_xl()
                         .border_1()
                         .border_color(move || theme().destructive)
                         .bg(move || theme().card)
@@ -1794,6 +1861,8 @@ pub(crate) fn search_results_view(store: AppStore) -> impl IntoElement {
                 let results = store.search_results.get();
                 let has_more = results.continuation.is_some();
                 let loading_more = store.search_loading_more.get();
+                let layout_style = store.ui_layout_style();
+                let is_modern = layout_style == UiLayoutStyle::CinemaModern;
 
                 if searching && results.items.is_empty() {
                     return ui_empty_state(
@@ -1818,7 +1887,7 @@ pub(crate) fn search_results_view(store: AppStore) -> impl IntoElement {
                 let distraction = store.settings.with(|s| s.distraction.clone());
                 let hide_subs = distraction.hide_subscriber_counts;
                 let subs = store.subscriptions.get();
-                let mut container = view().gap_3();
+                let mut container = view().gap_4();
                 if searching {
                     container = container.child(
                         view()
@@ -1829,8 +1898,6 @@ pub(crate) fn search_results_view(store: AppStore) -> impl IntoElement {
                             .py_1()
                             .rounded_full()
                             .bg(move || theme().secondary)
-                            .border_1()
-                            .border_color(move || theme().border)
                             .child(icon_svg(
                                 IconId::Refresh,
                                 palette_fn,
@@ -1845,7 +1912,7 @@ pub(crate) fn search_results_view(store: AppStore) -> impl IntoElement {
                             ),
                     );
                 }
-                let mut cards = view().flex_row().flex_wrap().gap_4();
+                let mut cards = view().flex_row().flex_wrap().gap_5();
                 let mut has_videos = false;
 
                 for item in results.items {
@@ -1855,7 +1922,8 @@ pub(crate) fn search_results_view(store: AppStore) -> impl IntoElement {
                                 continue;
                             }
                             has_videos = true;
-                            cards = cards.child(render_video_card(store, v, &distraction));
+                            cards =
+                                cards.child(render_video_card(store, v, layout_style, &distraction));
                         }
                         SearchResultItem::Channel(ch) => {
                             let cid = ch.id.clone();
@@ -1884,8 +1952,14 @@ pub(crate) fn search_results_view(store: AppStore) -> impl IntoElement {
                             let meta_line = meta_parts.join(" | ");
                             let avatar_url = ch.avatar_url.clone();
 
-                            container = container.child(
+                            let ch_card = if is_modern {
+                                view().rounded_xl().bg(move || theme().card).p_4()
+                            } else {
                                 ui_surface()
+                            };
+
+                            container = container.child(
+                                ch_card
                                     .min_h(px(76.0))
                                     .flex_row()
                                     .flex_wrap()
@@ -1899,8 +1973,8 @@ pub(crate) fn search_results_view(store: AppStore) -> impl IntoElement {
                                             .gap_3()
                                             .child(
                                                 view()
-                                                    .w(px(48.0))
-                                                    .h(px(48.0))
+                                                    .w(px(52.0))
+                                                    .h(px(52.0))
                                                     .rounded_full()
                                                     .bg(move || theme().muted)
                                                     .overflow_hidden()
@@ -1970,39 +2044,80 @@ pub(crate) fn search_results_view(store: AppStore) -> impl IntoElement {
                                             .flex_row()
                                             .items_center()
                                             .gap_2()
-                                            .child(ui_button(
-                                                if is_sub { "Subscribed" } else { "Subscribe" },
+                                            .child(if is_modern {
                                                 if is_sub {
-                                                    ButtonVariant::Outline
+                                                    ui_soft_pill_button("Subscribed", move || {
+                                                        store.toggle_subscription(
+                                                            cid_sub.clone(),
+                                                            cname_sub.clone(),
+                                                        );
+                                                    })
+                                                    .into_element()
                                                 } else {
-                                                    ButtonVariant::Primary
-                                                },
-                                                ControlSize::Sm,
-                                                move || {
-                                                    store.toggle_subscription(
-                                                        cid_sub.clone(),
-                                                        cname_sub.clone(),
-                                                    );
-                                                },
-                                            ))
-                                            .child(ui_button(
-                                                "Open Channel",
-                                                ButtonVariant::Secondary,
-                                                ControlSize::Sm,
-                                                move || {
+                                                    ui_solid_pill_button(
+                                                        "Subscribe",
+                                                        false,
+                                                        move || {
+                                                            store.toggle_subscription(
+                                                                cid_sub.clone(),
+                                                                cname_sub.clone(),
+                                                            );
+                                                        },
+                                                    )
+                                                    .into_element()
+                                                }
+                                            } else {
+                                                ui_button(
+                                                    if is_sub { "Subscribed" } else { "Subscribe" },
+                                                    if is_sub {
+                                                        ButtonVariant::Outline
+                                                    } else {
+                                                        ButtonVariant::Primary
+                                                    },
+                                                    ControlSize::Sm,
+                                                    move || {
+                                                        store.toggle_subscription(
+                                                            cid_sub.clone(),
+                                                            cname_sub.clone(),
+                                                        );
+                                                    },
+                                                )
+                                                .into_element()
+                                            })
+                                            .child(if is_modern {
+                                                ui_soft_pill_button("Open Channel", move || {
                                                     store.open_channel(
                                                         cid.clone(),
                                                         Some(cname.clone()),
                                                     );
-                                                },
-                                            )),
+                                                })
+                                                .into_element()
+                                            } else {
+                                                ui_button(
+                                                    "Open Channel",
+                                                    ButtonVariant::Secondary,
+                                                    ControlSize::Sm,
+                                                    move || {
+                                                        store.open_channel(
+                                                            cid.clone(),
+                                                            Some(cname.clone()),
+                                                        );
+                                                    },
+                                                )
+                                                .into_element()
+                                            }),
                                     ),
                             );
                         }
                         SearchResultItem::Playlist(pl) => {
                             let pid = pl.id.clone();
-                            container = container.child(
+                            let pl_card = if is_modern {
+                                view().rounded_xl().bg(move || theme().card).p_4()
+                            } else {
                                 ui_surface()
+                            };
+                            container = container.child(
+                                pl_card
                                     .flex_row()
                                     .items_center()
                                     .justify_between()
@@ -2021,12 +2136,20 @@ pub(crate) fn search_results_view(store: AppStore) -> impl IntoElement {
                                                 BadgeTone::Neutral,
                                             )),
                                     )
-                                    .child(ui_button(
-                                        "Open Playlist",
-                                        ButtonVariant::Secondary,
-                                        ControlSize::Sm,
-                                        move || store.open_remote_playlist(pid.clone()),
-                                    )),
+                                    .child(if is_modern {
+                                        ui_soft_pill_button("Open Playlist", move || {
+                                            store.open_remote_playlist(pid.clone());
+                                        })
+                                        .into_element()
+                                    } else {
+                                        ui_button(
+                                            "Open Playlist",
+                                            ButtonVariant::Secondary,
+                                            ControlSize::Sm,
+                                            move || store.open_remote_playlist(pid.clone()),
+                                        )
+                                        .into_element()
+                                    }),
                             );
                         }
                     }
@@ -2037,12 +2160,19 @@ pub(crate) fn search_results_view(store: AppStore) -> impl IntoElement {
                 }
 
                 if has_more {
-                    container = container.child(
-                        view()
-                            .w_full()
-                            .items_center()
-                            .py_3()
-                            .child(ui_button(
+                    container = container.child(view().w_full().items_center().py_3().child(
+                        if is_modern {
+                            ui_soft_pill_button(
+                                if loading_more {
+                                    "Loading more results..."
+                                } else {
+                                    "Load More"
+                                },
+                                move || store.load_more_search_results(),
+                            )
+                            .into_element()
+                        } else {
+                            ui_button(
                                 if loading_more {
                                     "Loading more results..."
                                 } else {
@@ -2051,8 +2181,10 @@ pub(crate) fn search_results_view(store: AppStore) -> impl IntoElement {
                                 ButtonVariant::Secondary,
                                 ControlSize::Md,
                                 move || store.load_more_search_results(),
-                            )),
-                    );
+                            )
+                            .into_element()
+                        },
+                    ));
                 }
 
                 container.into_element()
@@ -2122,6 +2254,7 @@ pub(crate) fn hashtag_view(store: AppStore) -> impl IntoElement {
             )
             .child(dynamic(move || {
                 let loading = store.hashtag_loading.get();
+                let layout_style = store.ui_layout_style();
                 let distraction = store.settings.with(|s| s.distraction.clone());
                 let videos: Vec<VideoSummary> = store
                     .hashtag_videos
@@ -2150,9 +2283,9 @@ pub(crate) fn hashtag_view(store: AppStore) -> impl IntoElement {
                     .into_element();
                 }
 
-                let mut grid = view().flex_row().flex_wrap().gap_4();
+                let mut grid = view().flex_row().flex_wrap().gap_5();
                 for video in videos {
-                    grid = grid.child(render_video_card(store, video, &distraction));
+                    grid = grid.child(render_video_card(store, video, layout_style, &distraction));
                 }
                 grid.into_element()
             })),
@@ -2162,8 +2295,13 @@ pub(crate) fn hashtag_view(store: AppStore) -> impl IntoElement {
 fn render_video_card(
     store: AppStore,
     video: VideoSummary,
+    layout_style: UiLayoutStyle,
     distraction: &DistractionSettings,
 ) -> View {
+    if layout_style == UiLayoutStyle::CinemaModern {
+        return render_cinema_modern_video_card(store, video, distraction);
+    }
+
     let palette_fn = move || store.current_palette();
     let icon_mode_fn = move || store.current_icon_mode();
 
@@ -2241,30 +2379,445 @@ fn render_video_card(
     )
 }
 
-fn feed_kind_pill(store: AppStore, label: &'static str, kind: FeedKind) -> impl IntoElement {
-    ui_pill_toggle(
-        label,
-        move || {
-            if store.browse_feed_tab.get() == kind {
-                PillState::Selected
+/// Airy borderless `CinemaModern` video card: `rounded-xl` `16:9` thumbnail with dark
+/// bottom-right duration pill, circular channel avatar + bold 2-line title below thumbnail,
+/// hover stream prefetch, and sleek context menu popover.
+fn render_cinema_modern_video_card(
+    store: AppStore,
+    video: VideoSummary,
+    distraction: &DistractionSettings,
+) -> View {
+    let palette_fn = move || store.current_palette();
+    let menu_open = signal(false);
+
+    let dearrow = store.dearrow_for_video(&video.id);
+    let (da_titles_on, da_thumbs_on, hide_uploader) = store.settings.with_untracked(|s| {
+        (
+            s.enrichment.dearrow_titles_enabled,
+            s.enrichment.dearrow_thumbnails_enabled,
+            s.parental.hide_uploader_names && !store.parental_unlocked.get_untracked(),
+        )
+    });
+    let dearrow_title = dearrow
+        .as_ref()
+        .filter(|_| da_titles_on)
+        .and_then(|d| d.title.as_deref());
+    let dearrow_thumb = dearrow
+        .as_ref()
+        .filter(|_| da_thumbs_on)
+        .and_then(|d| d.thumbnail_url.as_deref());
+    let has_dearrow = dearrow_title.is_some() || dearrow_thumb.is_some();
+
+    let raw_title = dearrow_title.unwrap_or(video.title.as_str());
+    let display_title =
+        SharedString::from(format_display_title(raw_title, distraction.calm_titles));
+    let channel_label = SharedString::from(video.channel_name.clone());
+    let channel_initial = video
+        .channel_name
+        .chars()
+        .next()
+        .map(|c| c.to_uppercase().to_string())
+        .unwrap_or_else(|| "C".to_owned());
+    let watched_ratio = store
+        .video_watch_progress_ratio(&video.id)
+        .unwrap_or(0.0)
+        .clamp(0.0, 1.0);
+    let in_playlist = store.is_video_in_any_playlist(&video.id);
+    let blur_thumbs = distraction.blur_thumbnails;
+    let thumb_url = dearrow_thumb
+        .map(str::to_owned)
+        .or_else(|| video.thumbnail_url.clone());
+
+    let duration_badge = if video.is_live {
+        Some((SharedString::from("LIVE"), BadgeTone::Live))
+    } else if video.is_upcoming {
+        Some((SharedString::from("UPCOMING"), BadgeTone::Warning))
+    } else {
+        video
+            .duration_secs
+            .map(|d| (SharedString::from(format_duration(d)), BadgeTone::Neutral))
+    };
+    let views_text = if distraction.hide_view_counts {
+        None
+    } else {
+        video
+            .view_count
+            .map(|v| SharedString::from(format!("{} views", format_compact_count(v))))
+    };
+
+    let v_watch = video.clone();
+    let v_tab = video.clone();
+    let v_queue = video.clone();
+    let v_book = video.clone();
+    let v_next = video.clone();
+    let v_pl = video.clone();
+    let v_watched = video.clone();
+    let vid_copy = video.id.clone();
+    let vid_dismiss = video.id.clone();
+    let vid_hover = video.id.clone();
+    let cid_avatar = video.channel_id.clone();
+    let cname_avatar = video.channel_name.clone();
+    let cid_name = video.channel_id.clone();
+    let cname_name = video.channel_name.clone();
+    let cid_hide = video.channel_id.clone();
+
+    view()
+        .w(px(292.0))
+        .gap_2()
+        .on_mouse_enter(move |_: &MouseEvent| {
+            store.schedule_hover_prefetch(vid_hover.clone());
+        })
+        .on_mouse_leave(move |_: &MouseEvent| {
+            store.cancel_hover_prefetch();
+        })
+        // Borderless rounded-xl 16:9 thumbnail
+        .child(
+            button()
+                .accessibility_label(display_title.clone())
+                .on_press(move || store.open_watch(v_watch.clone()))
+                .w_full()
+                .h(px(164.0))
+                .rounded_xl()
+                .bg(move || {
+                    theme()
+                        .color("video-stage")
+                        .unwrap_or_else(|| AdaptiveColor::from(black()))
+                })
+                .overflow_hidden()
+                .relative()
+                .child(
+                    view()
+                        .flex_1()
+                        .w_full()
+                        .h_full()
+                        .items_center()
+                        .justify_center()
+                        .child(icon_svg(IconId::Play, palette_fn, "hud-muted", 30.0)),
+                )
+                .child(match (thumb_url, blur_thumbs) {
+                    (Some(url), false) => Some(
+                        image(url)
+                            .absolute()
+                            .inset_0()
+                            .w_full()
+                            .h_full()
+                            .object_fit(ResizeMode::Cover),
+                    ),
+                    _ => None,
+                })
+                .child(duration_badge.map(|(label, tone)| {
+                    let pill = match tone {
+                        BadgeTone::Neutral => view()
+                            .px(px(6.0))
+                            .py(px(2.0))
+                            .rounded_sm()
+                            .bg(move || {
+                                theme()
+                                    .color("hud-scrim")
+                                    .unwrap_or_else(|| AdaptiveColor::from(black()))
+                                    .opacity(0.88)
+                            })
+                            .child(
+                                text(label)
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .tabular_nums()
+                                    .text_color(move || {
+                                        theme()
+                                            .color("hud-foreground")
+                                            .unwrap_or_else(|| theme().primary_foreground)
+                                    }),
+                            )
+                            .into_element(),
+                        other => ui_badge(label, other).into_element(),
+                    };
+                    view().absolute().bottom_2().right_2().child(pill)
+                }))
+                .child(has_dearrow.then(|| {
+                    view()
+                        .absolute()
+                        .top_2()
+                        .left_2()
+                        .child(ui_badge("DeArrow", BadgeTone::Primary))
+                }))
+                .child(in_playlist.then(|| {
+                    view()
+                        .absolute()
+                        .top_2()
+                        .right_2()
+                        .child(ui_badge("Saved", BadgeTone::Success))
+                }))
+                .child((watched_ratio > 0.01).then(move || {
+                    view()
+                        .absolute()
+                        .bottom_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(3.0))
+                        .bg(move || {
+                            theme()
+                                .color("progress-track")
+                                .unwrap_or_else(|| theme().muted)
+                        })
+                        .child(view().h_full().w(relative(watched_ratio)).bg(move || {
+                            theme()
+                                .color("progress-watched")
+                                .unwrap_or_else(|| theme().primary)
+                        }))
+                })),
+        )
+        // Airy metadata row: circular avatar + bold 2-line title + borderless menu button
+        .child(
+            view()
+                .flex_row()
+                .items_start()
+                .gap_3()
+                .px_1()
+                .child((!hide_uploader).then(|| {
+                    button()
+                        .accessibility_label(channel_label.clone())
+                        .on_press(move || {
+                            store.open_channel(cid_avatar.clone(), Some(cname_avatar.clone()));
+                        })
+                        .w(px(34.0))
+                        .h(px(34.0))
+                        .rounded_full()
+                        .bg(move || theme().secondary)
+                        .items_center()
+                        .justify_center()
+                        .hover(|s| s.bg(move || theme().accent))
+                        .child(
+                            text(channel_initial)
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(move || theme().secondary_foreground),
+                        )
+                }))
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .gap_1()
+                        .child(
+                            text(display_title)
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .number_of_lines(2u32)
+                                .text_color(move || theme().foreground),
+                        )
+                        .child(
+                            view()
+                                .flex_row()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_2()
+                                .child((!hide_uploader).then(|| {
+                                    button()
+                                        .on_press(move || {
+                                            store.open_channel(
+                                                cid_name.clone(),
+                                                Some(cname_name.clone()),
+                                            );
+                                        })
+                                        .rounded_sm()
+                                        .hover(|s| s.bg(move || theme().accent))
+                                        .child(
+                                            text(channel_label)
+                                                .text_xs()
+                                                .number_of_lines(1u32)
+                                                .text_color(move || theme().muted_foreground),
+                                        )
+                                }))
+                                .child(views_text.map(|v| {
+                                    text(v)
+                                        .text_xs()
+                                        .tabular_nums()
+                                        .text_color(move || theme().muted_foreground)
+                                })),
+                        ),
+                )
+                .child(ui_borderless_icon_tooltip_button(
+                    IconId::More,
+                    "More actions",
+                    move || menu_open.get(),
+                    false,
+                    palette_fn,
+                    move || menu_open.update(|o| *o = !*o),
+                )),
+        )
+        // Floating soft popover actions menu when opened
+        .child(when(
+            move || menu_open.get(),
+            move || {
+                let v_next = v_next.clone();
+                let v_queue = v_queue.clone();
+                let v_pl = v_pl.clone();
+                let v_book = v_book.clone();
+                let v_tab = v_tab.clone();
+                let vid_copy = vid_copy.clone();
+                let v_watched = v_watched.clone();
+                let vid_dismiss = vid_dismiss.clone();
+                let cid_hide = cid_hide.clone();
+
+                view()
+                    .p_2()
+                    .gap_1()
+                    .rounded_xl()
+                    .border_1()
+                    .border_color(move || theme().border)
+                    .bg(move || theme().popover)
+                    .child(modern_menu_row("Play Next in Queue", move || {
+                        store.play_next_insert(v_next.clone());
+                        menu_open.set(false);
+                    }))
+                    .child(modern_menu_row("Add to Queue", move || {
+                        store.enqueue_video(v_queue.clone());
+                        menu_open.set(false);
+                    }))
+                    .child(modern_menu_row("Add to Playlist...", move || {
+                        store.open_playlist_picker(v_pl.clone());
+                        menu_open.set(false);
+                    }))
+                    .child(modern_menu_row("Quick Bookmark", move || {
+                        store.quick_bookmark(v_book.clone());
+                        menu_open.set(false);
+                    }))
+                    .child(modern_menu_row("Open in New Tab", move || {
+                        store.open_tab(
+                            AppRoute::Watch(v_tab.id.clone()),
+                            Some(v_tab.title.clone()),
+                            false,
+                        );
+                        menu_open.set(false);
+                    }))
+                    .child(modern_menu_row("Copy Clean URL", move || {
+                        store.copy_share_url(&vid_copy, None);
+                        menu_open.set(false);
+                    }))
+                    .child(modern_menu_row("Toggle Watched", move || {
+                        store.toggle_video_watched(&v_watched);
+                        menu_open.set(false);
+                    }))
+                    .child(modern_menu_row("Not Interested", move || {
+                        store.dismiss_video(vid_dismiss.clone());
+                        menu_open.set(false);
+                    }))
+                    .child(modern_menu_row("Hide Channel", move || {
+                        store.hide_channel(cid_hide.clone());
+                        menu_open.set(false);
+                    }))
+            },
+        ))
+}
+
+fn modern_menu_row(label: &'static str, on_press: impl Fn() + 'static) -> impl IntoElement {
+    button()
+        .on_press(on_press)
+        .w_full()
+        .items_start()
+        .px_2()
+        .py_1()
+        .rounded_md()
+        .hover(|s| s.bg(move || theme().accent))
+        .child(
+            text(label)
+                .text_xs()
+                .text_color(move || theme().popover_foreground),
+        )
+}
+
+fn styled_filter_chip(
+    store: AppStore,
+    label: impl IntoReactive<SharedString>,
+    selected: impl Fn() -> bool + Copy + 'static,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
+    let label_reactive = label.into_reactive();
+    button()
+        .selected(selected)
+        .on_press(on_press)
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .gap_1()
+        .min_h(px(30.0))
+        .px_3()
+        .py_1()
+        .rounded_full()
+        .border_1()
+        .border_color(move || {
+            if store.ui_layout_style() == UiLayoutStyle::CinemaModern {
+                AdaptiveColor::TRANSPARENT
+            } else if selected() {
+                theme().primary
             } else {
-                PillState::Inactive
+                theme().border
             }
-        },
+        })
+        .bg(move || {
+            if store.ui_layout_style() == UiLayoutStyle::CinemaModern {
+                if selected() {
+                    theme().foreground
+                } else {
+                    theme().secondary
+                }
+            } else if selected() {
+                theme().primary
+            } else {
+                theme().secondary
+            }
+        })
+        .hover(move |s| {
+            s.bg(move || {
+                if store.ui_layout_style() == UiLayoutStyle::CinemaModern {
+                    if selected() {
+                        theme().foreground.opacity(0.88)
+                    } else {
+                        theme().accent
+                    }
+                } else if selected() {
+                    theme()
+                        .color("primary-hover")
+                        .unwrap_or_else(|| theme().primary)
+                } else {
+                    theme().accent
+                }
+            })
+        })
+        .child(
+            text(move || label_reactive.get())
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || {
+                    if store.ui_layout_style() == UiLayoutStyle::CinemaModern {
+                        if selected() {
+                            theme().background
+                        } else {
+                            theme().secondary_foreground
+                        }
+                    } else if selected() {
+                        theme().primary_foreground
+                    } else {
+                        theme().foreground
+                    }
+                }),
+        )
+}
+
+fn feed_kind_pill(store: AppStore, label: &'static str, kind: FeedKind) -> impl IntoElement {
+    styled_filter_chip(
+        store,
+        label,
+        move || store.browse_feed_tab.get() == kind,
         move || store.browse_feed_tab.set(kind),
     )
 }
 
 fn feed_sort_pill(store: AppStore, label: &'static str, sort: FeedSort) -> impl IntoElement {
-    ui_pill_toggle(
+    styled_filter_chip(
+        store,
         label,
-        move || {
-            if store.browse_sort.get() == sort {
-                PillState::Selected
-            } else {
-                PillState::Inactive
-            }
-        },
+        move || store.browse_sort.get() == sort,
         move || store.browse_sort.set(sort),
     )
 }

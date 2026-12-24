@@ -16,7 +16,7 @@ pub mod workspace;
 
 pub use appearance::{
     AppIconStyle, CaptionBoxStyle, CaptionColorPolicy, CaptionGeometry, ICON_VARIANT_COUNT,
-    IconColorMode, LayoutDensity, TabBarStyle, ThemeFamily, ThemeMode,
+    IconColorMode, LayoutDensity, TabBarStyle, ThemeFamily, ThemeMode, UiLayoutStyle,
 };
 pub use contracts::{EnrichmentSource, MediaSource, PlayerBackend};
 pub use enrichment::{
@@ -46,15 +46,16 @@ pub use media::{
 pub use queue::{QueueInsertPosition, QueueItem, QueueLoopMode, QueueShuffleMode, WatchQueue};
 pub use settings::{
     AppSettings, AppearanceSettings, AudioEnhancementSettings, AutoplayPolicy, BackendPreference,
-    CinemaDimmingSettings, CustomThemePaletteOverride, DistractionSettings, DownloadsSettings,
-    EnrichmentSettings, ExternalLinkHandling, FeedSortOrder, GeneralSettings, HistorySort,
-    LandingPage, LibraryUiSettings, ListLayout, MiniPlayerCorner, MiniPlayerSize, ParentalSettings,
-    PlayerEnhancementSettings, PlayerSettings, PlaylistIndexSort, PlaylistItemSort,
-    PrivacySettings, ProxyInstanceProtocol, ProxyProtocol, ProxySettings, ScreenshotDestination,
-    ScreenshotFormat, ScrollMiniPlayerSettings, SettingsError, ShortcutSettings, ShortsBehavior,
-    SidebarMode, SubscriptionsSettings, SyncSettings, ThumbnailPreference, VideoCodecPreference,
-    VideoFilterPreset, VideoFilterSettings, VideoRotation, VideoTransformSettings, WheelAction,
-    WheelControlSettings, WindowSettings,
+    CinemaDimmingSettings, ControlBarPlacement, CustomThemePaletteOverride, DistractionSettings,
+    DownloadsSettings, EnhancementBarControls, EnrichmentSettings, ExternalLinkHandling,
+    FeedSortOrder, GeneralSettings, HistorySort, LandingPage, LibraryUiSettings, ListLayout,
+    MiniPlayerCorner, MiniPlayerSize, ParentalSettings, PlayerEnhancementSettings, PlayerSettings,
+    PlaylistIndexSort, PlaylistItemSort, PrivacySettings, ProxyInstanceProtocol, ProxyProtocol,
+    ProxySettings, ScreenshotDestination, ScreenshotFormat, ScrollMiniPlayerSettings,
+    SettingsError, ShortcutSettings, ShortsBehavior, SidebarMode, SubscriptionsSettings,
+    SyncSettings, ThumbnailPreference, VideoCodecPreference, VideoFilterPreset,
+    VideoFilterSettings, VideoRotation, VideoTransformSettings, WheelAction, WheelControlSettings,
+    WindowSettings,
 };
 pub use shortcuts::{
     ConflictPolicy, KeyChord, KeyCode, Modifiers, ParseKeyChordError, ShortcutAction,
@@ -93,6 +94,9 @@ mod tests {
         assert_send_sync::<ProxyInstanceProtocol>();
         assert_send_sync::<CustomThemePaletteOverride>();
         assert_send_sync::<SyncSettings>();
+        assert_send_sync::<UiLayoutStyle>();
+        assert_send_sync::<ControlBarPlacement>();
+        assert_send_sync::<EnhancementBarControls>();
     };
 
     #[test]
@@ -119,6 +123,10 @@ mod tests {
     #[test]
     fn default_settings_keep_privacy_and_focus_sane() {
         let settings = AppSettings::default();
+        assert_eq!(
+            settings.appearance.ui_layout_style,
+            UiLayoutStyle::CinemaModern
+        );
         assert_eq!(settings.appearance.app_icon, AppIconStyle::AluminumSapphire);
         assert_eq!(settings.appearance.tab_bar_style, TabBarStyle::Capsules);
         assert_eq!(settings.player.engine, PlayerEngineKind::Libmpv);

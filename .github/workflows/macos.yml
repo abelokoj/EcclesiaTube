@@ -3,7 +3,7 @@ name: macos
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'ui/**']
   pull_request:
   workflow_dispatch:
 

@@ -2,7 +2,8 @@
 //! built directly over `nsh_base::command()`.
 
 use ecclesia_tube_core::{
-    AppIconStyle, IconColorMode, ShortcutPreset, TabBarStyle, ThemeFamily, ViewingMode,
+    AppIconStyle, IconColorMode, ShortcutPreset, TabBarStyle, ThemeFamily, UiLayoutStyle,
+    ViewingMode,
 };
 use nsh_base::{CommandEntry, CommandItem, button, command, theme};
 use nsh_core::prelude::*;
@@ -122,13 +123,9 @@ pub(crate) fn command_palette(store: AppStore) -> impl IntoElement {
                                                     .flex_row()
                                                     .items_center()
                                                     .gap_2()
-                                                    .child(
-                                                        text(label)
-                                                            .text_sm()
-                                                            .text_color(move || {
-                                                                theme().popover_foreground
-                                                            }),
-                                                    )
+                                                    .child(text(label).text_sm().text_color(
+                                                        move || theme().popover_foreground,
+                                                    ))
                                                     .child(checked.then(|| {
                                                         text("Active")
                                                             .text_xs()
@@ -157,6 +154,7 @@ fn build_command_items(store: AppStore) -> Vec<CommandItem> {
     let active_icon = settings.appearance.app_icon;
     let active_tab_style = settings.appearance.tab_bar_style;
     let active_icon_mode = settings.appearance.icon_color_mode;
+    let active_layout_style = settings.appearance.ui_layout_style;
     let active_locale = store.locale.get();
 
     let mut items = vec![
@@ -204,6 +202,9 @@ fn build_command_items(store: AppStore) -> Vec<CommandItem> {
         CommandItem::new("player.toggle", "Play / Pause Active Video")
             .group("Playback")
             .shortcut("k"),
+        CommandItem::new("player.stop", "Stop Playback and Reset to 0:00")
+            .group("Playback")
+            .keywords(["stop", "reset", "pause"]),
         CommandItem::new("player.mute", "Toggle Audio Mute")
             .group("Playback")
             .shortcut("m"),
@@ -319,6 +320,20 @@ fn build_command_items(store: AppStore) -> Vec<CommandItem> {
         CommandItem::new("icons.luminous", "Icon Mode: Luminous Colors")
             .group("Appearance")
             .checked(active_icon_mode == IconColorMode::LuminousColors),
+        CommandItem::new("layout.cinema-modern", "UI Style: Cinema Modern (Default)")
+            .group("Appearance")
+            .keywords(["layout", "style", "cinema", "modern", "ui", "interface"])
+            .checked(active_layout_style == UiLayoutStyle::CinemaModern),
+        CommandItem::new("layout.classic-desktop", "UI Style: Classic Desktop")
+            .group("Appearance")
+            .keywords(["layout", "style", "classic", "desktop", "ui", "interface"])
+            .checked(active_layout_style == UiLayoutStyle::ClassicDesktop),
+        CommandItem::new(
+            "layout.toggle",
+            "Switch UI Style (Cinema Modern / Classic Desktop)",
+        )
+        .group("Appearance")
+        .keywords(["layout", "switch", "toggle", "cinema", "classic"]),
     ];
 
     let themes = [
@@ -448,6 +463,7 @@ fn dispatch_command(store: AppStore, id: &str) {
             store.set_tab_group(&id, None);
         }
         "player.toggle" => store.toggle_play_pause(),
+        "player.stop" => store.stop_playback(),
         "player.mute" => store.toggle_mute(),
         "player.theater" => {
             store.viewing_mode.update(|m| {
@@ -497,6 +513,9 @@ fn dispatch_command(store: AppStore, id: &str) {
         "locale.ar" => store.set_ui_locale(UiLocale::Arabic),
         "icons.monochrome" => store.set_icon_color_mode(IconColorMode::Monochrome),
         "icons.luminous" => store.set_icon_color_mode(IconColorMode::LuminousColors),
+        "layout.cinema-modern" => store.set_ui_layout_style(UiLayoutStyle::CinemaModern),
+        "layout.classic-desktop" => store.set_ui_layout_style(UiLayoutStyle::ClassicDesktop),
+        "layout.toggle" => store.toggle_ui_layout_style(),
         "theme.studio-light" => store.set_theme_family(ThemeFamily::StudioLight),
         "theme.cinema-dark" => store.set_theme_family(ThemeFamily::CinemaDark),
         "theme.oled-black" => store.set_theme_family(ThemeFamily::OledBlack),

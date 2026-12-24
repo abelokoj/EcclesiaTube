@@ -1,20 +1,23 @@
 //! Library views: Ephemeral Watch Queue (SQLite-synced), Saved Playlists full CRUD + Undo,
 //! Remote Public Playlist viewer, Searchable Watch History + Local Watch Time Analytics, and
 //! Real Offline Downloads / Offline Library with live speed/ETA and direct `libmpv` playback.
+//!
+//! Renders airy borderless `CinemaModern` cards, soft pills, `16:9` row thumbnails, and
+//! blue timestamp pills by default, while retaining `ClassicDesktop` bordered cards when chosen.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ecclesia_tube_core::{
-    DownloadStatus, HistorySort, PlaylistId, VideoSummary, WatchedProgressMode,
+    DownloadStatus, HistorySort, PlaylistId, UiLayoutStyle, VideoSummary, WatchedProgressMode,
 };
 use nsh_base::{button, theme};
 use nsh_core::prelude::*;
 
 use crate::state::{AppStore, PlaylistSort, SettingsCategory};
 use crate::ui::components::{
-    BadgeTone, ButtonVariant, ControlSize, PillState, format_duration, ui_badge, ui_button,
-    ui_empty_state, ui_input, ui_pill_toggle, ui_progress_bar, ui_section_header, ui_separator,
-    ui_surface,
+    BadgeTone, ButtonVariant, ControlSize, format_duration, ui_badge, ui_button, ui_empty_state,
+    ui_input, ui_progress_bar, ui_section_header, ui_separator, ui_soft_pill_button,
+    ui_solid_pill_button, ui_surface, ui_timestamp_pill,
 };
 use crate::ui::icons::{IconId, icon_svg};
 
@@ -22,6 +25,7 @@ use crate::ui::icons::{IconId, icon_svg};
 /// promote to playlist, clear), synced continuously with SQLite.
 pub(crate) fn queue_view(store: AppStore) -> impl IntoElement {
     let palette_fn = move || store.current_palette();
+    let is_modern_memo = computed(move || store.ui_layout_style() == UiLayoutStyle::CinemaModern);
 
     scroll().flex_1().child(
         view()
@@ -46,50 +50,34 @@ pub(crate) fn queue_view(store: AppStore) -> impl IntoElement {
                             .flex_wrap()
                             .items_center()
                             .gap_2()
-                            .child(ui_button(
-                                "Play Next",
-                                ButtonVariant::Secondary,
-                                ControlSize::Sm,
-                                move || store.play_next_in_queue(),
-                            ))
-                            .child(ui_pill_toggle(
+                            .child(lib_action_button(store, "Play Next", false, move || {
+                                store.play_next_in_queue();
+                            }))
+                            .child(lib_filter_pill(
+                                store,
                                 "Shuffle",
-                                move || {
-                                    if store.queue_shuffle.get() {
-                                        PillState::Selected
-                                    } else {
-                                        PillState::Inactive
-                                    }
-                                },
+                                move || store.queue_shuffle.get(),
                                 move || {
                                     let next = !store.queue_shuffle.get_untracked();
                                     store.set_queue_shuffle(next);
                                 },
                             ))
-                            .child(ui_pill_toggle(
+                            .child(lib_filter_pill(
+                                store,
                                 "Loop",
-                                move || {
-                                    if store.queue_loop.get() {
-                                        PillState::Selected
-                                    } else {
-                                        PillState::Inactive
-                                    }
-                                },
+                                move || store.queue_loop.get(),
                                 move || {
                                     let next = !store.queue_loop.get_untracked();
                                     store.set_queue_loop(next);
                                 },
                             ))
-                            .child(ui_button(
-                                "Reverse",
-                                ButtonVariant::Secondary,
-                                ControlSize::Sm,
-                                move || store.reverse_queue(),
-                            ))
-                            .child(ui_button(
+                            .child(lib_action_button(store, "Reverse", false, move || {
+                                store.reverse_queue();
+                            }))
+                            .child(lib_action_button(
+                                store,
                                 "Promote to Playlist",
-                                ButtonVariant::Primary,
-                                ControlSize::Sm,
+                                true,
                                 move || store.promote_queue_to_playlist(),
                             ))
                             .child(ui_button(
@@ -102,6 +90,7 @@ pub(crate) fn queue_view(store: AppStore) -> impl IntoElement {
             )
             .child(dynamic(move || {
                 let items = store.watch_queue.get();
+                let is_modern = is_modern_memo.get();
                 if items.is_empty() {
                     return ui_empty_state(
                         IconId::Queue,
@@ -121,9 +110,12 @@ pub(crate) fn queue_view(store: AppStore) -> impl IntoElement {
                         .duration_secs
                         .map(format_duration)
                         .unwrap_or_else(|| "LIVE".to_owned());
+                    let blur_thumbs = store
+                        .settings
+                        .with_untracked(|s| s.distraction.blur_thumbnails);
 
                     col = col.child(
-                        ui_surface()
+                        lib_row_surface(is_modern)
                             .flex_row()
                             .flex_wrap()
                             .items_center()
@@ -137,6 +129,13 @@ pub(crate) fn queue_view(store: AppStore) -> impl IntoElement {
                                     .gap_3()
                                     .on_press(move || store.open_watch(play_v.clone()))
                                     .child(ui_badge(format!("#{}", idx + 1), BadgeTone::Primary))
+                                    .child(is_modern.then(|| {
+                                        lib_row_thumbnail(
+                                            item.thumbnail_url.clone(),
+                                            dur_label.clone(),
+                                            blur_thumbs,
+                                        )
+                                    }))
                                     .child(
                                         view()
                                             .flex_1()
@@ -144,7 +143,7 @@ pub(crate) fn queue_view(store: AppStore) -> impl IntoElement {
                                             .child(
                                                 text(item.title)
                                                     .text_sm()
-                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(move || theme().card_foreground),
                                             )
                                             .child(
@@ -160,7 +159,9 @@ pub(crate) fn queue_view(store: AppStore) -> impl IntoElement {
                                     .flex_wrap()
                                     .items_center()
                                     .gap_1()
-                                    .child(ui_badge(dur_label, BadgeTone::Neutral))
+                                    .child((!is_modern).then(|| {
+                                        ui_badge(dur_label, BadgeTone::Neutral)
+                                    }))
                                     .child(ui_button(
                                         "Play Next",
                                         ButtonVariant::Ghost,
@@ -231,7 +232,7 @@ pub(crate) fn playlists_view(store: AppStore) -> impl IntoElement {
                         .gap_2()
                         .px_3()
                         .py_2()
-                        .rounded(move || theme().radius)
+                        .rounded_xl()
                         .border_1()
                         .border_color(move || theme().primary)
                         .bg(move || theme().accent)
@@ -292,10 +293,10 @@ pub(crate) fn playlists_view(store: AppStore) -> impl IntoElement {
                                 )
                                 .w(px(280.0)),
                             )
-                            .child(ui_button(
+                            .child(lib_action_button(
+                                store,
                                 "Create Playlist",
-                                ButtonVariant::Primary,
-                                ControlSize::Md,
+                                true,
                                 move || store.create_playlist(),
                             )),
                     )
@@ -308,7 +309,7 @@ pub(crate) fn playlists_view(store: AppStore) -> impl IntoElement {
                         .w(px(260.0)),
                     ),
             )
-            // Inline Rename & Edit Description form (outside dynamic so typing never loses focus)
+            // Inline Rename & Edit Description form
             .child(when(
                 move || editing_playlist.with(Option::is_some),
                 move || {
@@ -375,6 +376,7 @@ pub(crate) fn playlists_view(store: AppStore) -> impl IntoElement {
                     .child(
                         view().w(px(260.0)).gap_2().child(dynamic(move || {
                             let selected = store.active_playlist_id.get();
+                            let is_modern = store.ui_layout_style() == UiLayoutStyle::CinemaModern;
                             let mut col = view().gap_2();
                             for pl in store.playlists.get() {
                                 let pid = pl.id.clone();
@@ -389,10 +391,12 @@ pub(crate) fn playlists_view(store: AppStore) -> impl IntoElement {
                                         .justify_between()
                                         .w_full()
                                         .p_3()
-                                        .rounded_lg()
+                                        .rounded_xl()
                                         .border_1()
                                         .border_color(move || {
-                                            if is_cur {
+                                            if is_modern {
+                                                AdaptiveColor::TRANSPARENT
+                                            } else if is_cur {
                                                 theme().primary
                                             } else {
                                                 theme().border
@@ -448,15 +452,19 @@ pub(crate) fn playlists_view(store: AppStore) -> impl IntoElement {
                                 .into_element();
                             };
 
+                            let is_modern = store.ui_layout_style() == UiLayoutStyle::CinemaModern;
+                            let blur_thumbs = store
+                                .settings
+                                .with_untracked(|s| s.distraction.blur_thumbnails);
                             let active_summary = store
                                 .playlists
                                 .with(|pls| pls.iter().find(|p| p.id == active_id).cloned());
                             let sort = store.playlist_sort.get();
                             let query = playlist_filter.get().trim().to_ascii_lowercase();
 
-                            let raw_entries = store
-                                .playlist_entries
-                                .with(|map| map.get(active_id.as_str()).cloned().unwrap_or_default());
+                            let raw_entries = store.playlist_entries.with(|map| {
+                                map.get(active_id.as_str()).cloned().unwrap_or_default()
+                            });
 
                             let mut entries: Vec<(usize, ecclesia_tube_core::PlaylistEntry)> =
                                 raw_entries
@@ -477,23 +485,27 @@ pub(crate) fn playlists_view(store: AppStore) -> impl IntoElement {
                                     entries.sort_by_key(|(_, e)| e.position);
                                 }
                                 PlaylistSort::DateAddedNewest => {
-                                    entries.sort_by_key(|(_, a)| std::cmp::Reverse(a.added_at_unix));
+                                    entries
+                                        .sort_by_key(|(_, a)| std::cmp::Reverse(a.added_at_unix));
                                 }
                                 PlaylistSort::DateAddedOldest => {
                                     entries.sort_by_key(|(_, a)| a.added_at_unix);
                                 }
                                 PlaylistSort::TitleAsc => {
-                                    entries.sort_by(|(_, a), (_, b)| a.video.title.cmp(&b.video.title));
+                                    entries
+                                        .sort_by(|(_, a), (_, b)| a.video.title.cmp(&b.video.title));
                                 }
                                 PlaylistSort::TitleDesc => {
-                                    entries.sort_by(|(_, a), (_, b)| b.video.title.cmp(&a.video.title));
+                                    entries
+                                        .sort_by(|(_, a), (_, b)| b.video.title.cmp(&a.video.title));
                                 }
                                 PlaylistSort::DurationAsc => {
                                     entries.sort_by_key(|(_, a)| a.video.duration_secs);
                                 }
                                 PlaylistSort::DurationDesc => {
-                                    entries
-                                        .sort_by_key(|(_, a)| std::cmp::Reverse(a.video.duration_secs));
+                                    entries.sort_by_key(|(_, a)| {
+                                        std::cmp::Reverse(a.video.duration_secs)
+                                    });
                                 }
                                 PlaylistSort::ChannelAsc => {
                                     entries.sort_by(|(_, a), (_, b)| {
@@ -531,9 +543,8 @@ pub(crate) fn playlists_view(store: AppStore) -> impl IntoElement {
 
                             let mut detail = view()
                                 .gap_3()
-                                // Playlist metadata header & CRUD / export bar
                                 .child(
-                                    ui_surface()
+                                    lib_row_surface(is_modern)
                                         .gap_3()
                                         .child(
                                             view()
@@ -594,17 +605,17 @@ pub(crate) fn playlists_view(store: AppStore) -> impl IntoElement {
                                                         })),
                                                 ),
                                         )
-                                        // Playback controls (Play All, Shuffle, Loop, Reverse, Queue All)
+                                        // Playback controls
                                         .child(
                                             view()
                                                 .flex_row()
                                                 .flex_wrap()
                                                 .items_center()
                                                 .gap_2()
-                                                .child(ui_button(
+                                                .child(lib_action_button(
+                                                    store,
                                                     "Play All",
-                                                    ButtonVariant::Primary,
-                                                    ControlSize::Sm,
+                                                    true,
                                                     move || {
                                                         play_video_list(
                                                             store,
@@ -614,10 +625,10 @@ pub(crate) fn playlists_view(store: AppStore) -> impl IntoElement {
                                                         );
                                                     },
                                                 ))
-                                                .child(ui_button(
+                                                .child(lib_action_button(
+                                                    store,
                                                     "Shuffle",
-                                                    ButtonVariant::Secondary,
-                                                    ControlSize::Sm,
+                                                    false,
                                                     move || {
                                                         play_video_list(
                                                             store,
@@ -627,24 +638,19 @@ pub(crate) fn playlists_view(store: AppStore) -> impl IntoElement {
                                                         );
                                                     },
                                                 ))
-                                                .child(ui_pill_toggle(
+                                                .child(lib_filter_pill(
+                                                    store,
                                                     "Loop",
-                                                    move || {
-                                                        if store.queue_loop.get() {
-                                                            PillState::Selected
-                                                        } else {
-                                                            PillState::Inactive
-                                                        }
-                                                    },
+                                                    move || store.queue_loop.get(),
                                                     move || {
                                                         let next = !store.queue_loop.get_untracked();
                                                         store.set_queue_loop(next);
                                                     },
                                                 ))
-                                                .child(ui_button(
+                                                .child(lib_action_button(
+                                                    store,
                                                     "Reverse Play",
-                                                    ButtonVariant::Secondary,
-                                                    ControlSize::Sm,
+                                                    false,
                                                     move || {
                                                         play_video_list(
                                                             store,
@@ -654,10 +660,10 @@ pub(crate) fn playlists_view(store: AppStore) -> impl IntoElement {
                                                         );
                                                     },
                                                 ))
-                                                .child(ui_button(
+                                                .child(lib_action_button(
+                                                    store,
                                                     "Queue All",
-                                                    ButtonVariant::Outline,
-                                                    ControlSize::Sm,
+                                                    false,
                                                     move || {
                                                         for v in &videos_for_queue {
                                                             store.enqueue_video(v.clone());
@@ -782,9 +788,14 @@ pub(crate) fn playlists_view(store: AppStore) -> impl IntoElement {
                                     let eid_rm = entry.entry_id.clone();
                                     let watched_ratio =
                                         store.video_watch_progress_ratio(&entry.video.id);
+                                    let dur_label = entry
+                                        .video
+                                        .duration_secs
+                                        .map(format_duration)
+                                        .unwrap_or_else(|| "LIVE".to_owned());
 
                                     detail = detail.child(
-                                        ui_surface()
+                                        lib_row_surface(is_modern)
                                             .flex_row()
                                             .flex_wrap()
                                             .items_center()
@@ -803,6 +814,13 @@ pub(crate) fn playlists_view(store: AppStore) -> impl IntoElement {
                                                         format!("#{}", entry.position + 1),
                                                         BadgeTone::Neutral,
                                                     ))
+                                                    .child(is_modern.then(|| {
+                                                        lib_row_thumbnail(
+                                                            entry.video.thumbnail_url.clone(),
+                                                            dur_label.clone(),
+                                                            blur_thumbs,
+                                                        )
+                                                    }))
                                                     .child(
                                                         view()
                                                             .flex_1()
@@ -810,7 +828,9 @@ pub(crate) fn playlists_view(store: AppStore) -> impl IntoElement {
                                                             .child(
                                                                 text(entry.video.title)
                                                                     .text_sm()
-                                                                    .font_weight(FontWeight::MEDIUM)
+                                                                    .font_weight(
+                                                                        FontWeight::SEMIBOLD,
+                                                                    )
                                                                     .text_color(move || {
                                                                         theme().card_foreground
                                                                     }),
@@ -836,14 +856,9 @@ pub(crate) fn playlists_view(store: AppStore) -> impl IntoElement {
                                                             BadgeTone::Success,
                                                         )
                                                     }))
-                                                    .child(ui_badge(
-                                                        entry
-                                                            .video
-                                                            .duration_secs
-                                                            .map(format_duration)
-                                                            .unwrap_or_else(|| "LIVE".to_owned()),
-                                                        BadgeTone::Neutral,
-                                                    ))
+                                                    .child((!is_modern).then(|| {
+                                                        ui_badge(dur_label, BadgeTone::Neutral)
+                                                    }))
                                                     .child(ui_button(
                                                         "Play Next",
                                                         ButtonVariant::Ghost,
@@ -916,6 +931,10 @@ pub(crate) fn remote_playlist_view(store: AppStore) -> impl IntoElement {
     scroll()
         .flex_1()
         .child(view().p_5().gap_4().child(dynamic(move || {
+            let is_modern = store.ui_layout_style() == UiLayoutStyle::CinemaModern;
+            let blur_thumbs = store
+                .settings
+                .with_untracked(|s| s.distraction.blur_thumbnails);
             let loading = store.remote_playlist_loading.get();
             let summary = store.remote_playlist_summary.get();
             let entries = store.remote_playlist_entries.get();
@@ -945,7 +964,7 @@ pub(crate) fn remote_playlist_view(store: AppStore) -> impl IntoElement {
             let videos_queue = videos_all;
 
             let mut col = view().gap_4().child(
-                ui_surface().gap_3().child(
+                lib_row_surface(is_modern).gap_3().child(
                     view()
                         .flex_row()
                         .flex_wrap()
@@ -986,36 +1005,21 @@ pub(crate) fn remote_playlist_view(store: AppStore) -> impl IntoElement {
                                 .flex_wrap()
                                 .items_center()
                                 .gap_2()
-                                .child(ui_button(
-                                    "Play All",
-                                    ButtonVariant::Primary,
-                                    ControlSize::Sm,
-                                    move || {
-                                        play_video_list(store, &videos_play, false, false);
-                                    },
-                                ))
-                                .child(ui_button(
-                                    "Shuffle",
-                                    ButtonVariant::Secondary,
-                                    ControlSize::Sm,
-                                    move || {
-                                        play_video_list(store, &videos_shuffle, true, false);
-                                    },
-                                ))
-                                .child(ui_button(
-                                    "Queue All",
-                                    ButtonVariant::Secondary,
-                                    ControlSize::Sm,
-                                    move || {
-                                        for v in &videos_queue {
-                                            store.enqueue_video(v.clone());
-                                        }
-                                    },
-                                ))
-                                .child(ui_button(
+                                .child(lib_action_button(store, "Play All", true, move || {
+                                    play_video_list(store, &videos_play, false, false);
+                                }))
+                                .child(lib_action_button(store, "Shuffle", false, move || {
+                                    play_video_list(store, &videos_shuffle, true, false);
+                                }))
+                                .child(lib_action_button(store, "Queue All", false, move || {
+                                    for v in &videos_queue {
+                                        store.enqueue_video(v.clone());
+                                    }
+                                }))
+                                .child(lib_action_button(
+                                    store,
                                     "Save as Local Playlist",
-                                    ButtonVariant::Outline,
-                                    ControlSize::Sm,
+                                    false,
                                     move || store.save_remote_playlist_locally(),
                                 )),
                         ),
@@ -1042,7 +1046,7 @@ pub(crate) fn remote_playlist_view(store: AppStore) -> impl IntoElement {
                         .unwrap_or_else(|| "LIVE".to_owned());
 
                     list = list.child(
-                        ui_surface()
+                        lib_row_surface(is_modern)
                             .flex_row()
                             .flex_wrap()
                             .items_center()
@@ -1056,6 +1060,13 @@ pub(crate) fn remote_playlist_view(store: AppStore) -> impl IntoElement {
                                     .gap_3()
                                     .on_press(move || store.open_watch(play_v.clone()))
                                     .child(ui_badge(format!("#{}", idx + 1), BadgeTone::Primary))
+                                    .child(is_modern.then(|| {
+                                        lib_row_thumbnail(
+                                            entry.video.thumbnail_url.clone(),
+                                            dur_label.clone(),
+                                            blur_thumbs,
+                                        )
+                                    }))
                                     .child(
                                         view()
                                             .flex_1()
@@ -1063,7 +1074,7 @@ pub(crate) fn remote_playlist_view(store: AppStore) -> impl IntoElement {
                                             .child(
                                                 text(entry.video.title)
                                                     .text_sm()
-                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(move || theme().card_foreground),
                                             )
                                             .child(
@@ -1078,7 +1089,10 @@ pub(crate) fn remote_playlist_view(store: AppStore) -> impl IntoElement {
                                     .flex_row()
                                     .items_center()
                                     .gap_1()
-                                    .child(ui_badge(dur_label, BadgeTone::Neutral))
+                                    .child(
+                                        (!is_modern)
+                                            .then(|| ui_badge(dur_label, BadgeTone::Neutral)),
+                                    )
                                     .child(ui_button(
                                         "Play Next",
                                         ButtonVariant::Ghost,
@@ -1178,28 +1192,19 @@ pub(crate) fn history_view(store: AppStore) -> impl IntoElement {
                                 )
                                 .w(px(220.0)),
                             )
-                            .child(ui_pill_toggle(
+                            .child(lib_filter_pill(
+                                store,
                                 "Case Sensitive",
-                                move || {
-                                    if store.history_case_sensitive.get() {
-                                        PillState::Selected
-                                    } else {
-                                        PillState::Inactive
-                                    }
-                                },
+                                move || store.history_case_sensitive.get(),
                                 move || store.history_case_sensitive.update(|v| *v = !*v),
                             ))
-                            .child(ui_pill_toggle(
+                            .child(lib_filter_pill(
+                                store,
                                 "Newest",
                                 move || {
-                                    if store
-                                        .settings
-                                        .with(|s| s.library_ui.history_sort == HistorySort::MostRecent)
-                                    {
-                                        PillState::Selected
-                                    } else {
-                                        PillState::Inactive
-                                    }
+                                    store.settings.with(|s| {
+                                        s.library_ui.history_sort == HistorySort::MostRecent
+                                    })
                                 },
                                 move || {
                                     store.update_settings(|s| {
@@ -1207,16 +1212,13 @@ pub(crate) fn history_view(store: AppStore) -> impl IntoElement {
                                     });
                                 },
                             ))
-                            .child(ui_pill_toggle(
+                            .child(lib_filter_pill(
+                                store,
                                 "Oldest",
                                 move || {
-                                    if store.settings.with(|s| {
+                                    store.settings.with(|s| {
                                         s.library_ui.history_sort == HistorySort::OldestFirst
-                                    }) {
-                                        PillState::Selected
-                                    } else {
-                                        PillState::Inactive
-                                    }
+                                    })
                                 },
                                 move || {
                                     store.update_settings(|s| {
@@ -1224,17 +1226,13 @@ pub(crate) fn history_view(store: AppStore) -> impl IntoElement {
                                     });
                                 },
                             ))
-                            .child(ui_pill_toggle(
+                            .child(lib_filter_pill(
+                                store,
                                 "Exact Timestamps",
                                 move || {
-                                    if store
+                                    store
                                         .settings
                                         .with(|s| s.appearance.show_exact_watch_timestamps)
-                                    {
-                                        PillState::Selected
-                                    } else {
-                                        PillState::Inactive
-                                    }
                                 },
                                 move || {
                                     store.update_settings(|s| {
@@ -1273,9 +1271,7 @@ pub(crate) fn history_view(store: AppStore) -> impl IntoElement {
                         .gap_2()
                         .px_3()
                         .py_2()
-                        .rounded(move || theme().radius)
-                        .border_1()
-                        .border_color(move || theme().border)
+                        .rounded_xl()
                         .bg(move || theme().secondary)
                         .child(
                             text("Manual Save Progress mode is active. Save the currently playing video timestamp on demand.")
@@ -1292,8 +1288,9 @@ pub(crate) fn history_view(store: AppStore) -> impl IntoElement {
             ))
             // Local Watch Time Analytics Card (WatchHistoryStats)
             .child(dynamic(move || {
+                let is_modern = store.ui_layout_style() == UiLayoutStyle::CinemaModern;
                 let stats = store.history_stats.get();
-                let mut card = ui_surface()
+                let mut card = lib_row_surface(is_modern)
                     .gap_3()
                     .child(
                         view()
@@ -1326,14 +1323,8 @@ pub(crate) fn history_view(store: AppStore) -> impl IntoElement {
                             .flex_row()
                             .flex_wrap()
                             .gap_3()
-                            .child(stat_tile(
-                                "Total Videos",
-                                stats.total_videos.to_string(),
-                            ))
-                            .child(stat_tile(
-                                "Completed",
-                                stats.completed_videos.to_string(),
-                            ))
+                            .child(stat_tile("Total Videos", stats.total_videos.to_string()))
+                            .child(stat_tile("Completed", stats.completed_videos.to_string()))
                             .child(stat_tile(
                                 "Total Watch Time",
                                 format_watch_hours(stats.total_watch_secs),
@@ -1371,9 +1362,13 @@ pub(crate) fn history_view(store: AppStore) -> impl IntoElement {
             // History Entries List
             .child(dynamic(move || {
                 let filtered = filtered_history.get();
+                let is_modern = store.ui_layout_style() == UiLayoutStyle::CinemaModern;
                 let exact_ts = store
                     .settings
                     .with(|s| s.appearance.show_exact_watch_timestamps);
+                let blur_thumbs = store
+                    .settings
+                    .with_untracked(|s| s.distraction.blur_thumbnails);
 
                 if filtered.is_empty() {
                     return ui_empty_state(
@@ -1394,6 +1389,11 @@ pub(crate) fn history_view(store: AppStore) -> impl IntoElement {
                     let resume = entry.progress_secs;
                     let title = entry.video.title.clone();
                     let ts_label = format_unix_timestamp(entry.watched_at_unix, exact_ts);
+                    let dur_label = entry
+                        .video
+                        .duration_secs
+                        .map(format_duration)
+                        .unwrap_or_else(|| "LIVE".to_owned());
                     let pct = entry
                         .video
                         .duration_secs
@@ -1402,7 +1402,7 @@ pub(crate) fn history_view(store: AppStore) -> impl IntoElement {
                         .unwrap_or(0.0);
 
                     col = col.child(
-                        ui_surface()
+                        lib_row_surface(is_modern)
                             .gap_2()
                             .child(
                                 view()
@@ -1414,6 +1414,9 @@ pub(crate) fn history_view(store: AppStore) -> impl IntoElement {
                                     .child(
                                         button()
                                             .flex_1()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_3()
                                             .on_press(move || {
                                                 store.open_watch_by_id(
                                                     vid.clone(),
@@ -1421,13 +1424,21 @@ pub(crate) fn history_view(store: AppStore) -> impl IntoElement {
                                                     resume,
                                                 );
                                             })
+                                            .child(is_modern.then(|| {
+                                                lib_row_thumbnail(
+                                                    entry.video.thumbnail_url.clone(),
+                                                    dur_label,
+                                                    blur_thumbs,
+                                                )
+                                            }))
                                             .child(
                                                 view()
+                                                    .flex_1()
                                                     .gap_1()
                                                     .child(
                                                         text(entry.video.title)
                                                             .text_sm()
-                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .font_weight(FontWeight::SEMIBOLD)
                                                             .text_color(move || {
                                                                 theme().card_foreground
                                                             }),
@@ -1462,10 +1473,19 @@ pub(crate) fn history_view(store: AppStore) -> impl IntoElement {
                                             .flex_wrap()
                                             .items_center()
                                             .gap_1()
-                                            .child(ui_badge(
-                                                format!("Resume {}", format_duration(resume)),
-                                                BadgeTone::Primary,
-                                            ))
+                                            .child(if is_modern {
+                                                ui_timestamp_pill(format!(
+                                                    "Resume {}",
+                                                    format_duration(resume)
+                                                ))
+                                                .into_element()
+                                            } else {
+                                                ui_badge(
+                                                    format!("Resume {}", format_duration(resume)),
+                                                    BadgeTone::Primary,
+                                                )
+                                                .into_element()
+                                            })
                                             .child(ui_button(
                                                 "+ Playlist",
                                                 ButtonVariant::Ghost,
@@ -1530,12 +1550,9 @@ pub(crate) fn downloads_view(store: AppStore, offline_only: bool) -> impl IntoEl
                             .flex_row()
                             .items_center()
                             .gap_2()
-                            .child(ui_button(
-                                "Open Folder",
-                                ButtonVariant::Secondary,
-                                ControlSize::Sm,
-                                move || store.open_downloads_folder(),
-                            ))
+                            .child(lib_action_button(store, "Open Folder", false, move || {
+                                store.open_downloads_folder();
+                            }))
                             .child(ui_button(
                                 "Download Settings",
                                 ButtonVariant::Outline,
@@ -1545,6 +1562,7 @@ pub(crate) fn downloads_view(store: AppStore, offline_only: bool) -> impl IntoEl
                     ),
             )
             .child(dynamic(move || {
+                let is_modern = store.ui_layout_style() == UiLayoutStyle::CinemaModern;
                 let telemetry_map = store.download_telemetry.get();
                 let jobs: Vec<_> = store
                     .downloads
@@ -1583,7 +1601,9 @@ pub(crate) fn downloads_view(store: AppStore, offline_only: bool) -> impl IntoEl
                     let pct = job
                         .total_bytes
                         .filter(|&t| t > 0)
-                        .map(|t| ((job.bytes_downloaded as f32 / t as f32) * 100.0).clamp(0.0, 100.0))
+                        .map(|t| {
+                            ((job.bytes_downloaded as f32 / t as f32) * 100.0).clamp(0.0, 100.0)
+                        })
                         .unwrap_or(match job.status {
                             DownloadStatus::Completed => 100.0,
                             DownloadStatus::Muxing => 92.0,
@@ -1717,7 +1737,7 @@ pub(crate) fn downloads_view(store: AppStore, offline_only: bool) -> impl IntoEl
                     };
 
                     col = col.child(
-                        ui_surface()
+                        lib_row_surface(is_modern)
                             .gap_2()
                             .child(
                                 view()
@@ -1733,7 +1753,7 @@ pub(crate) fn downloads_view(store: AppStore, offline_only: bool) -> impl IntoEl
                                             .child(
                                                 text(job.title)
                                                     .text_sm()
-                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(move || theme().card_foreground),
                                             )
                                             .child((!transfer_line.is_empty()).then(|| {
@@ -1770,6 +1790,177 @@ pub(crate) fn downloads_view(store: AppStore, offline_only: bool) -> impl IntoEl
     )
 }
 
+fn lib_row_surface(is_modern: bool) -> View {
+    if is_modern {
+        view().rounded_xl().bg(move || theme().card).p_3()
+    } else {
+        ui_surface()
+    }
+}
+
+fn lib_row_thumbnail(
+    thumb_url: Option<String>,
+    duration_label: String,
+    blur_thumbs: bool,
+) -> impl IntoElement {
+    view()
+        .w(px(112.0))
+        .h(px(63.0))
+        .rounded_lg()
+        .overflow_hidden()
+        .relative()
+        .bg(move || {
+            theme()
+                .color("video-stage")
+                .unwrap_or_else(|| AdaptiveColor::from(black()))
+        })
+        .child(match (thumb_url, blur_thumbs) {
+            (Some(url), false) => Some(
+                image(url)
+                    .absolute()
+                    .inset_0()
+                    .w_full()
+                    .h_full()
+                    .object_fit(ResizeMode::Cover),
+            ),
+            _ => None,
+        })
+        .child(
+            view()
+                .absolute()
+                .bottom_1()
+                .right_1()
+                .px(px(5.0))
+                .py(px(1.0))
+                .rounded_sm()
+                .bg(move || {
+                    theme()
+                        .color("hud-scrim")
+                        .unwrap_or_else(|| AdaptiveColor::from(black()))
+                        .opacity(0.88)
+                })
+                .child(
+                    text(duration_label)
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .tabular_nums()
+                        .text_color(move || {
+                            theme()
+                                .color("hud-foreground")
+                                .unwrap_or_else(|| theme().primary_foreground)
+                        }),
+                ),
+        )
+}
+
+fn lib_action_button(
+    store: AppStore,
+    label: &'static str,
+    primary: bool,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
+    let cb = std::rc::Rc::new(on_press);
+    let is_modern = computed(move || store.ui_layout_style() == UiLayoutStyle::CinemaModern);
+    dynamic(move || {
+        let cb_call = std::rc::Rc::clone(&cb);
+        if is_modern.get() {
+            if primary {
+                ui_solid_pill_button(label, true, move || cb_call()).into_element()
+            } else {
+                ui_soft_pill_button(label, move || cb_call()).into_element()
+            }
+        } else {
+            ui_button(
+                label,
+                if primary {
+                    ButtonVariant::Primary
+                } else {
+                    ButtonVariant::Secondary
+                },
+                ControlSize::Sm,
+                move || cb_call(),
+            )
+            .into_element()
+        }
+    })
+}
+
+fn lib_filter_pill(
+    store: AppStore,
+    label: &'static str,
+    selected: impl Fn() -> bool + Copy + 'static,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
+    button()
+        .selected(selected)
+        .on_press(on_press)
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .min_h(px(30.0))
+        .px_3()
+        .py_1()
+        .rounded_full()
+        .border_1()
+        .border_color(move || {
+            if store.ui_layout_style() == UiLayoutStyle::CinemaModern {
+                AdaptiveColor::TRANSPARENT
+            } else if selected() {
+                theme().primary
+            } else {
+                theme().border
+            }
+        })
+        .bg(move || {
+            if store.ui_layout_style() == UiLayoutStyle::CinemaModern {
+                if selected() {
+                    theme().foreground
+                } else {
+                    theme().secondary
+                }
+            } else if selected() {
+                theme().primary
+            } else {
+                theme().secondary
+            }
+        })
+        .hover(move |s| {
+            s.bg(move || {
+                if store.ui_layout_style() == UiLayoutStyle::CinemaModern {
+                    if selected() {
+                        theme().foreground.opacity(0.88)
+                    } else {
+                        theme().accent
+                    }
+                } else if selected() {
+                    theme()
+                        .color("primary-hover")
+                        .unwrap_or_else(|| theme().primary)
+                } else {
+                    theme().accent
+                }
+            })
+        })
+        .child(
+            text(label)
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || {
+                    if store.ui_layout_style() == UiLayoutStyle::CinemaModern {
+                        if selected() {
+                            theme().background
+                        } else {
+                            theme().secondary_foreground
+                        }
+                    } else if selected() {
+                        theme().primary_foreground
+                    } else {
+                        theme().foreground
+                    }
+                }),
+        )
+}
+
 fn play_video_list(store: AppStore, videos: &[VideoSummary], shuffle: bool, reverse: bool) {
     if videos.is_empty() {
         return;
@@ -1793,7 +1984,7 @@ fn stat_tile(label: &'static str, value: String) -> impl IntoElement {
         .min_w(px(140.0))
         .px_3()
         .py_2()
-        .rounded_md()
+        .rounded_lg()
         .border_1()
         .border_color(move || theme().border)
         .bg(move || theme().background)
@@ -1886,15 +2077,10 @@ fn format_unix_timestamp(ts: i64, exact: bool) -> String {
 }
 
 fn pl_sort_pill(store: AppStore, label: &'static str, sort: PlaylistSort) -> impl IntoElement {
-    ui_pill_toggle(
+    lib_filter_pill(
+        store,
         label,
-        move || {
-            if store.playlist_sort.get() == sort {
-                PillState::Selected
-            } else {
-                PillState::Inactive
-            }
-        },
+        move || store.playlist_sort.get() == sort,
         move || store.playlist_sort.set(sort),
     )
 }

@@ -156,6 +156,14 @@ pub enum IconId {
     Captions,
     /// Playback speed gauge.
     Speed,
+    /// Decrease playback speed indicator.
+    SpeedDown,
+    /// Increase playback speed indicator.
+    SpeedUp,
+    /// Stop playback square.
+    StopSquare,
+    /// Return from floating PiP back to the Watch tab.
+    BackToTab,
     /// Quality / Resolution badge.
     Quality,
     /// Audio-only headphones.
@@ -283,6 +291,7 @@ impl IconId {
 
             Self::Play
             | Self::Pause
+            | Self::StopSquare
             | Self::SkipBack
             | Self::SkipForward
             | Self::RadioLive
@@ -312,6 +321,8 @@ impl IconId {
 
             Self::Bookmark
             | Self::Speed
+            | Self::SpeedDown
+            | Self::SpeedUp
             | Self::Pin
             | Self::Loop
             | Self::Repeat
@@ -331,6 +342,7 @@ impl IconId {
             | Self::Fullscreen
             | Self::MiniPlayer
             | Self::PictureInPicture
+            | Self::BackToTab
             | Self::Screenshot
             | Self::Sliders
             | Self::FlipHorizontal
@@ -501,6 +513,16 @@ impl IconId {
             Self::Speed => (
                 "round",
                 r#"<path d="M4 15a8 8 0 1 1 16 0"/><path d="M12 15l4-5"/><circle cx="12" cy="15" r="1.5" fill="currentColor"/>"#,
+            ),
+            Self::SpeedDown => ("round", r#"<path d="M11 7l-5 5 5 5M18 7l-5 5 5 5"/>"#),
+            Self::SpeedUp => ("round", r#"<path d="M6 7l5 5-5 5M13 7l5 5-5 5"/>"#),
+            Self::StopSquare => (
+                "round",
+                r#"<rect x="6" y="6" width="12" height="12" rx="2"/>"#,
+            ),
+            Self::BackToTab => (
+                "round",
+                r#"<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 14l-5-5m0 0h4.5M10 9v4.5"/>"#,
             ),
             Self::Quality => (
                 "round",
@@ -805,6 +827,28 @@ pub fn ui_icon_active(
             pal.hex("primary-foreground")
         } else {
             resolve_icon_hex(id, mode_fn(), &pal, "foreground")
+        };
+        ImageSrc::from(cached_svg_uri(id, hex))
+    })
+    .size(px(size_px))
+}
+
+/// Renders a reactive monochrome pure-vector SVG icon that switches between `active_token`
+/// and `inactive_token` (used by borderless Cinema Modern toolbar controls).
+pub fn ui_icon_monochrome_state(
+    id: IconId,
+    active_fn: impl Fn() -> bool + 'static,
+    palette_fn: impl Fn() -> ThemePalette + 'static,
+    active_token: &'static str,
+    inactive_token: &'static str,
+    size_px: f32,
+) -> Svg {
+    svg(move || {
+        let pal = palette_fn();
+        let hex = if active_fn() {
+            pal.hex(active_token)
+        } else {
+            pal.hex(inactive_token)
         };
         ImageSrc::from(cached_svg_uri(id, hex))
     })

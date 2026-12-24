@@ -3,7 +3,7 @@ name: windows
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'ui/**']
   pull_request:
   workflow_dispatch:
 

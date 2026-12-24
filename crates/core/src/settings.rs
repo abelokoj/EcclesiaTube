@@ -12,7 +12,7 @@ use thiserror::Error;
 
 use crate::appearance::{
     AppIconStyle, CaptionBoxStyle, CaptionColorPolicy, CaptionGeometry, IconColorMode,
-    LayoutDensity, TabBarStyle, ThemeFamily, ThemeMode,
+    LayoutDensity, TabBarStyle, ThemeFamily, ThemeMode, UiLayoutStyle,
 };
 use crate::enrichment::{SponsorAction, SponsorCategory, SponsorCategoryRule};
 use crate::error::ValidationError;
@@ -618,6 +618,75 @@ pub enum ShortsBehavior {
     HideCompletely,
 }
 
+/// Placement of the customizable quick-action enhancement controls bar on the Watch stage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ControlBarPlacement {
+    /// Render a slim icon-only control bar directly beneath the video player (default).
+    #[default]
+    BelowPlayer,
+    /// Embed quick-action enhancement icons directly inside the bottom video player HUD.
+    InsidePlayer,
+}
+
+/// Per-icon visibility flags for the customizable Watch enhancement controls bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EnhancementBarControls {
+    /// Show the whole-video / A-B loop toggle button.
+    pub loop_video: bool,
+    /// Show the stop playback button.
+    pub stop_playback: bool,
+    /// Show the audio volume booster popover button.
+    pub volume_booster: bool,
+    /// Show the lights-out cinema dimming toggle button.
+    pub cinema_mode: bool,
+    /// Show the expanded theater viewing mode toggle button.
+    pub theater_mode: bool,
+    /// Show the detached floating Picture-in-Picture button.
+    pub popout_pip: bool,
+    /// Show the decrease playback speed step button.
+    pub speed_decrease: bool,
+    /// Show the interactive playback speed indicator / popover button.
+    pub speed_indicator: bool,
+    /// Show the increase playback speed step button.
+    pub speed_increase: bool,
+    /// Show the real-time video color filter popover button.
+    pub video_filters: bool,
+    /// Show the horizontal mirror flip toggle button.
+    pub flip_horizontal: bool,
+    /// Show the 90-degree clockwise video rotation button.
+    pub rotate_video: bool,
+    /// Show the frame-accurate screenshot capture button.
+    pub screenshot: bool,
+    /// Show the keyboard shortcuts cheatsheet button.
+    pub shortcuts: bool,
+    /// Show the enhancement controls settings shortcut button.
+    pub settings: bool,
+}
+
+impl Default for EnhancementBarControls {
+    fn default() -> Self {
+        Self {
+            loop_video: true,
+            stop_playback: true,
+            volume_booster: true,
+            cinema_mode: true,
+            theater_mode: true,
+            popout_pip: true,
+            speed_decrease: true,
+            speed_indicator: true,
+            speed_increase: true,
+            video_filters: true,
+            flip_horizontal: true,
+            rotate_video: true,
+            screenshot: true,
+            shortcuts: true,
+            settings: true,
+        }
+    }
+}
+
 /// Integrated native Player Enhancement Suite preferences.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -648,6 +717,12 @@ pub struct PlayerEnhancementSettings {
     pub screenshot_copy_to_clipboard: bool,
     /// Show the quick-action enhancement bar beneath the video stage.
     pub show_enhancement_bar: bool,
+    /// Where quick-action enhancement controls appear relative to the video player.
+    pub control_bar_placement: ControlBarPlacement,
+    /// Center the control bar below the player when expanded in theater or fullscreen mode.
+    pub center_control_bar_expanded: bool,
+    /// Per-icon visibility toggles for the enhancement controls bar.
+    pub visible_controls: EnhancementBarControls,
     /// Real-time video color and shader filter settings.
     pub filters: VideoFilterSettings,
     /// Video horizontal flip and rotation settings.
@@ -678,6 +753,9 @@ impl Default for PlayerEnhancementSettings {
             screenshot_format: ScreenshotFormat::Png,
             screenshot_copy_to_clipboard: true,
             show_enhancement_bar: true,
+            control_bar_placement: ControlBarPlacement::BelowPlayer,
+            center_control_bar_expanded: true,
+            visible_controls: EnhancementBarControls::default(),
             filters: VideoFilterSettings::default(),
             transform: VideoTransformSettings::default(),
             audio: AudioEnhancementSettings::default(),
@@ -1280,6 +1358,8 @@ impl Default for EnrichmentSettings {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppearanceSettings {
+    /// Active top-level UI layout style (`CinemaModern` default or `ClassicDesktop`).
+    pub ui_layout_style: UiLayoutStyle,
     /// Active light/dark/system mode.
     pub theme_mode: ThemeMode,
     /// Active curated OKLCH theme family.
@@ -1347,6 +1427,7 @@ pub struct AppearanceSettings {
 impl Default for AppearanceSettings {
     fn default() -> Self {
         Self {
+            ui_layout_style: UiLayoutStyle::CinemaModern,
             theme_mode: ThemeMode::System,
             theme_family: ThemeFamily::CinemaDark,
             app_icon: AppIconStyle::AluminumSapphire,
@@ -2194,5 +2275,76 @@ mod tests {
         assert!(!exported.contains("folder_path"));
         assert!(exported.contains("webdav_url = \"https://dav.example/ecclesia\""));
         assert!(exported.contains("accent_color_hex = \"#2563EB\""));
+    }
+
+    #[test]
+    fn ui_layout_style_and_enhancement_bar_controls_round_trip_and_omit_defaults() {
+        let defaults = AppSettings::default();
+        assert_eq!(
+            defaults.appearance.ui_layout_style,
+            UiLayoutStyle::CinemaModern
+        );
+        assert_eq!(UiLayoutStyle::ALL.len(), 2);
+        assert_eq!(UiLayoutStyle::CinemaModern.display_name(), "Cinema Modern");
+        assert_eq!(
+            UiLayoutStyle::ClassicDesktop.display_name(),
+            "Classic Desktop"
+        );
+        assert!(!UiLayoutStyle::CinemaModern.description().is_empty());
+        assert!(!UiLayoutStyle::ClassicDesktop.description().is_empty());
+        assert_eq!(
+            defaults.player.enhancements.control_bar_placement,
+            ControlBarPlacement::BelowPlayer
+        );
+        assert!(defaults.player.enhancements.center_control_bar_expanded);
+        assert!(defaults.player.enhancements.visible_controls.loop_video);
+        assert!(defaults.player.enhancements.visible_controls.screenshot);
+        assert!(defaults.player.enhancements.visible_controls.settings);
+
+        let default_toml = defaults
+            .to_toml_omit_defaults()
+            .expect("serialize defaults");
+        assert!(default_toml.trim().is_empty(), "got: {default_toml}");
+
+        let custom = AppSettings {
+            appearance: AppearanceSettings {
+                ui_layout_style: UiLayoutStyle::ClassicDesktop,
+                ..AppearanceSettings::default()
+            },
+            player: PlayerSettings {
+                enhancements: PlayerEnhancementSettings {
+                    control_bar_placement: ControlBarPlacement::InsidePlayer,
+                    center_control_bar_expanded: false,
+                    visible_controls: EnhancementBarControls {
+                        stop_playback: false,
+                        flip_horizontal: false,
+                        shortcuts: false,
+                        ..EnhancementBarControls::default()
+                    },
+                    ..PlayerEnhancementSettings::default()
+                },
+                ..PlayerSettings::default()
+            },
+            ..AppSettings::default()
+        };
+
+        let toml_text = custom.to_toml_omit_defaults().expect("serialize custom");
+        assert!(toml_text.contains("ui_layout_style = \"classic-desktop\""));
+        assert!(toml_text.contains("control_bar_placement = \"inside-player\""));
+        assert!(toml_text.contains("center_control_bar_expanded = false"));
+        assert!(toml_text.contains("stop_playback = false"));
+        assert!(toml_text.contains("flip_horizontal = false"));
+        assert!(toml_text.contains("shortcuts = false"));
+        assert!(
+            !toml_text.contains("loop_video"),
+            "unchanged visible_controls defaults must be omitted: {toml_text}"
+        );
+        assert!(
+            !toml_text.contains("screenshot = true"),
+            "unchanged visible_controls defaults must be omitted: {toml_text}"
+        );
+
+        let restored = AppSettings::from_toml_str(&toml_text).expect("restore custom");
+        assert_eq!(restored, custom);
     }
 }

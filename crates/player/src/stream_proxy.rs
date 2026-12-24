@@ -869,6 +869,8 @@ fn stream_single_chunk_zero_buffer(
 
     let mut to_skip = if status == 200 && start > 0 { start } else { 0 };
     let mut remaining = expected;
+    let mut delivered = 0_u64;
+    let mut cached = false;
     let mut collected =
         Vec::with_capacity((expected as usize).min(INITIAL_BURST_CHUNK_BYTES as usize));
     let mut buf = [0u8; STREAM_IO_SLICE_BYTES];
@@ -892,6 +894,17 @@ fn stream_single_chunk_zero_buffer(
                     to_skip -= skipped;
                     continue;
                 }
+                collected.extend_from_slice(&buf[..n]);
+                let n_u64 = n as u64;
+                delivered = delivered.saturating_add(n_u64);
+                remaining = remaining.saturating_sub(n_u64);
+                // Publish into pinned_header & SessionChunkCache BEFORE writing the final slice
+                // to the client socket so any immediate follow-up Range request hits 0ms RAM with
+                // guaranteed happens-before ordering across threads and weak-memory CPUs.
+                if remaining == 0 && !cached {
+                    store_cached_chunk(shared, entry, start, std::mem::take(&mut collected));
+                    cached = true;
+                }
                 if let Err(err) = stream.write_all(&buf[..n]) {
                     if !is_client_disconnect(&err) {
                         log::debug!("stream proxy first-chunk client write error: {err}");
@@ -902,8 +915,6 @@ fn stream_single_chunk_zero_buffer(
                     let _ = stream.flush();
                     flushed_first = true;
                 }
-                collected.extend_from_slice(&buf[..n]);
-                remaining = remaining.saturating_sub(n as u64);
             }
             Err(err) if err.kind() == ErrorKind::Interrupted => continue,
             Err(err) => {
@@ -913,8 +924,7 @@ fn stream_single_chunk_zero_buffer(
         }
     }
 
-    let delivered = collected.len() as u64;
-    if delivered > 0 {
+    if !cached && !collected.is_empty() {
         store_cached_chunk(shared, entry, start, collected);
     }
 
@@ -1114,6 +1124,7 @@ fn stream_chunks_direct(
             0
         };
         let mut remaining_in_chunk = expected;
+        let mut cached = false;
         let mut collected = Vec::with_capacity((expected as usize).min(2 * 1024 * 1024));
         let mut reader = resp.body_mut().as_reader();
         let mut chunk_written = 0_u64;
@@ -1135,16 +1146,20 @@ fn stream_chunks_direct(
                         to_skip -= skipped;
                         continue;
                     }
+                    collected.extend_from_slice(&buf[..n]);
+                    let n_u64 = n as u64;
+                    chunk_written += n_u64;
+                    remaining_in_chunk = remaining_in_chunk.saturating_sub(n_u64);
+                    if remaining_in_chunk == 0 && !cached {
+                        store_cached_chunk(shared, entry, cursor, std::mem::take(&mut collected));
+                        cached = true;
+                    }
                     if let Err(err) = stream.write_all(&buf[..n]) {
                         if !is_client_disconnect(&err) {
                             log::debug!("stream proxy client write error: {err}");
                         }
                         return;
                     }
-                    collected.extend_from_slice(&buf[..n]);
-                    let n_u64 = n as u64;
-                    chunk_written += n_u64;
-                    remaining_in_chunk = remaining_in_chunk.saturating_sub(n_u64);
                 }
                 Err(err) if err.kind() == ErrorKind::Interrupted => continue,
                 Err(err) => {
@@ -1157,7 +1172,9 @@ fn stream_chunks_direct(
         if chunk_written == 0 {
             break;
         }
-        store_cached_chunk(shared, entry, cursor, collected);
+        if !cached && !collected.is_empty() {
+            store_cached_chunk(shared, entry, cursor, collected);
+        }
         cursor = cursor.saturating_add(chunk_written);
         if status == 200 {
             break;
@@ -1351,7 +1368,7 @@ mod tests {
                 let total = origin_payload.len() as u64;
                 match range_hdr.as_deref().map(parse_range_header) {
                     Some(ClientRange::Bounds(start, end)) => {
-                        origin_hits.fetch_add(1, Ordering::Relaxed);
+                        origin_hits.fetch_add(1, Ordering::AcqRel);
                         let end = end.min(total - 1);
                         let slice = &origin_payload[start as usize..=end as usize];
                         let hdr = format!(
@@ -1388,7 +1405,7 @@ mod tests {
         // HEAD uses clen= with 0 upstream requests.
         let head = client.head(&local_url).call().expect("HEAD proxy");
         assert_eq!(head.status().as_u16(), 200);
-        assert_eq!(range_requests_seen.load(Ordering::Relaxed), 0);
+        assert_eq!(range_requests_seen.load(Ordering::Acquire), 0);
         assert_eq!(
             head.headers()
                 .get("content-length")
@@ -1396,7 +1413,7 @@ mod tests {
             Some("20480")
         );
 
-        // Initial read pins header (0..4096) and populates session cache.
+        // Initial read pins header (0..4096) and populates session cache before final socket write.
         let mut hdr_resp = client
             .get(&local_url)
             .header("Range", "bytes=0-4095")
@@ -1407,7 +1424,7 @@ mod tests {
             hdr_resp.body_mut().read_to_vec().expect("header body"),
             &payload[..4096]
         );
-        let hits_after_header = range_requests_seen.load(Ordering::Relaxed);
+        let hits_after_header = range_requests_seen.load(Ordering::Acquire);
         assert_eq!(hits_after_header, 1);
 
         // Re-reading pinned header hits 0ms RAM with 0 additional upstream requests.
@@ -1421,7 +1438,7 @@ mod tests {
             &payload[128..2048]
         );
         assert_eq!(
-            range_requests_seen.load(Ordering::Relaxed),
+            range_requests_seen.load(Ordering::Acquire),
             hits_after_header
         );
 
@@ -1441,7 +1458,7 @@ mod tests {
         );
         let received = seek_resp.body_mut().read_to_vec().expect("read body");
         assert_eq!(received, &payload[5000..]);
-        let hits_after_seek = range_requests_seen.load(Ordering::Relaxed);
+        let hits_after_seek = range_requests_seen.load(Ordering::Acquire);
         assert!(hits_after_seek >= 5);
 
         // Scrubbing back inside the previously streamed range hits 0ms RAM cache (0 new WAN hits!).
@@ -1454,7 +1471,7 @@ mod tests {
             scrub_back.body_mut().read_to_vec().expect("scrub body"),
             &payload[9200..=15000]
         );
-        assert_eq!(range_requests_seen.load(Ordering::Relaxed), hits_after_seek);
+        assert_eq!(range_requests_seen.load(Ordering::Acquire), hits_after_seek);
 
         assert_eq!(
             seen_ua.lock().expect("ua lock").as_deref(),

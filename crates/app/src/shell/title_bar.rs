@@ -122,9 +122,7 @@ pub(crate) fn title_bar(store: AppStore) -> impl IntoElement {
                         .border_1()
                         .border_color(move || theme().border)
                         .hover(|s| s.bg(move || theme().accent))
-                        .focus_visible(|s| {
-                            s.outline(px(2.0)).outline_color(move || theme().ring)
-                        })
+                        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
                         .child(
                             text(move || {
                                 let active_id = store.active_profile_id.get();
@@ -209,9 +207,7 @@ pub(crate) fn title_bar(store: AppStore) -> impl IntoElement {
                         .transition_colors()
                         .duration(MOTION_INSTANT_MS)
                         .hover(|s| s.bg(move || theme().accent))
-                        .focus_visible(|s| {
-                            s.outline(px(2.0)).outline_color(move || theme().ring)
-                        })
+                        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
                         .child(icon_svg(
                             IconId::WindowTabDropdown,
                             palette_fn,
@@ -252,53 +248,45 @@ fn render_tab_item(store: AppStore, tab_sig: ReadSignal<WorkspaceTab>) -> impl I
             };
 
             let styled = match style {
-                TabBarStyle::Capsules => base
-                    .h(px(28.0))
-                    .rounded_full()
-                    .bg(move || {
-                        if active {
-                            theme()
-                                .color("tab-active")
-                                .unwrap_or_else(|| theme().background)
-                        } else {
-                            AdaptiveColor::TRANSPARENT
-                        }
-                    }),
-                TabBarStyle::Elevated => base
-                    .h(px(32.0))
-                    .mt(px(4.0))
-                    .rounded_t(px(6.0))
-                    .bg(move || {
+                TabBarStyle::Capsules => base.h(px(28.0)).rounded_full().bg(move || {
+                    if active {
+                        theme()
+                            .color("tab-active")
+                            .unwrap_or_else(|| theme().background)
+                    } else {
+                        AdaptiveColor::TRANSPARENT
+                    }
+                }),
+                TabBarStyle::Elevated => {
+                    base.h(px(32.0)).mt(px(4.0)).rounded_t(px(6.0)).bg(move || {
                         if active {
                             theme().background
                         } else {
                             AdaptiveColor::TRANSPARENT
                         }
-                    }),
-                TabBarStyle::Fluid => base
-                    .h(px(32.0))
-                    .mt(px(4.0))
-                    .rounded_t(px(12.0))
-                    .bg(move || {
-                        if active {
-                            theme().background
-                        } else {
-                            theme().secondary.opacity(0.45)
-                        }
-                    }),
-                TabBarStyle::Outlined => {
-                    // Explicit 3.2 px top clearance rule for Outlined tab bar style.
-                    let outlined = base
-                        .h(px(31.0))
-                        .mt(px(3.2))
-                        .rounded_t(px(6.0))
+                    })
+                }
+                TabBarStyle::Fluid => {
+                    base.h(px(32.0))
+                        .mt(px(4.0))
+                        .rounded_t(px(12.0))
                         .bg(move || {
                             if active {
                                 theme().background
                             } else {
-                                AdaptiveColor::TRANSPARENT
+                                theme().secondary.opacity(0.45)
                             }
-                        });
+                        })
+                }
+                TabBarStyle::Outlined => {
+                    // Explicit 3.2 px top clearance rule for Outlined tab bar style.
+                    let outlined = base.h(px(31.0)).mt(px(3.2)).rounded_t(px(6.0)).bg(move || {
+                        if active {
+                            theme().background
+                        } else {
+                            AdaptiveColor::TRANSPARENT
+                        }
+                    });
                     if active || show_borders {
                         outlined
                             .border_t_1()
@@ -313,16 +301,13 @@ fn render_tab_item(store: AppStore, tab_sig: ReadSignal<WorkspaceTab>) -> impl I
                         outlined
                     }
                 }
-                TabBarStyle::IndigoTrack => base
-                    .h(px(28.0))
-                    .rounded_md()
-                    .bg(move || {
-                        if active {
-                            theme().primary
-                        } else {
-                            AdaptiveColor::TRANSPARENT
-                        }
-                    }),
+                TabBarStyle::IndigoTrack => base.h(px(28.0)).rounded_md().bg(move || {
+                    if active {
+                        theme().primary
+                    } else {
+                        AdaptiveColor::TRANSPARENT
+                    }
+                }),
                 TabBarStyle::FloatingLight => base
                     .h(px(28.0))
                     .rounded_lg()
@@ -346,16 +331,15 @@ fn render_tab_item(store: AppStore, tab_sig: ReadSignal<WorkspaceTab>) -> impl I
                         }
                     })
                     .border_1()
-                    .border_color(move || {
-                        if active {
-                            theme().ring
-                        } else {
-                            theme().border
-                        }
-                    }),
+                    .border_color(move || if active { theme().ring } else { theme().border }),
             };
 
-            if show_borders && !matches!(style, TabBarStyle::Outlined | TabBarStyle::FloatingLight | TabBarStyle::FloatingDark) {
+            if show_borders
+                && !matches!(
+                    style,
+                    TabBarStyle::Outlined | TabBarStyle::FloatingLight | TabBarStyle::FloatingDark
+                )
+            {
                 styled.border_1().border_color(move || {
                     theme()
                         .color("tab-border")
@@ -392,11 +376,7 @@ fn render_tab_item(store: AppStore, tab_sig: ReadSignal<WorkspaceTab>) -> impl I
                             .py(px(1.0))
                             .rounded_sm()
                             .bg(move || theme().primary.opacity(0.22))
-                            .child(
-                                text(grp)
-                                    .text_xs()
-                                    .text_color(move || theme().primary),
-                            )
+                            .child(text(grp).text_xs().text_color(move || theme().primary))
                     })
                 }))
                 .child(
@@ -665,35 +645,30 @@ pub(crate) fn title_bar_popovers(store: AppStore) -> impl IntoElement {
                         ))
                         .child(when(
                             move || {
-                                !store
-                                    .settings
-                                    .with(|s| s.parental.lock_profile_management)
+                                !store.settings.with(|s| s.parental.lock_profile_management)
                                     || store.parental_unlocked.get()
                             },
                             move || {
-                                view()
-                                    .gap_2()
-                                    .child(ui_separator())
-                                    .child(
-                                        view()
-                                            .flex_row()
-                                            .items_center()
-                                            .gap_2()
-                                            .child(
-                                                ui_input(
-                                                    store.new_profile_name,
-                                                    "New workspace profile...".to_owned(),
-                                                    move |_| store.create_profile(),
-                                                )
-                                                .flex_1(),
+                                view().gap_2().child(ui_separator()).child(
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            ui_input(
+                                                store.new_profile_name,
+                                                "New workspace profile...".to_owned(),
+                                                move |_| store.create_profile(),
                                             )
-                                            .child(ui_button(
-                                                "Add",
-                                                ButtonVariant::Primary,
-                                                ControlSize::Sm,
-                                                move || store.create_profile(),
-                                            )),
-                                    )
+                                            .flex_1(),
+                                        )
+                                        .child(ui_button(
+                                            "Add",
+                                            ButtonVariant::Primary,
+                                            ControlSize::Sm,
+                                            move || store.create_profile(),
+                                        )),
+                                )
                             },
                         )),
                 )

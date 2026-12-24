@@ -6,7 +6,7 @@ use ecclesia_tube_core::{DistractionSettings, IconColorMode, VideoSummary};
 use nsh_base::{SliderValue, button, input, progress, slider, switch, theme, tooltip};
 use nsh_core::prelude::*;
 
-use crate::ui::icons::{IconId, icon_svg, ui_icon, ui_icon_active};
+use crate::ui::icons::{IconId, icon_svg, ui_icon, ui_icon_active, ui_icon_monochrome_state};
 use crate::ui::motion::{ICON_PRESS_SCALE, MOTION_FAST_MS, MOTION_INSTANT_MS, PRESS_SCALE};
 use crate::ui::theme::ThemePalette;
 
@@ -335,6 +335,243 @@ pub fn ui_icon_tooltip_button(
         .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
         .disabled_style(|s| s.opacity(0.4))
         .child(ui_icon_active(icon, active, palette_fn, icon_mode_fn, 18.0))
+}
+
+/// Renders a borderless `rounded-full` soft secondary pill button for airy Cinema Modern
+/// Watch action pills (`Share`, `Download`, `Save`) and inactive filter chips.
+pub fn ui_soft_pill_button(
+    label: impl IntoReactive<SharedString>,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
+    button()
+        .on_press(on_press)
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .gap_2()
+        .min_h(px(34.0))
+        .px(px(14.0))
+        .py(px(6.0))
+        .rounded_full()
+        .bg(move || theme().secondary)
+        .transition_colors()
+        .duration(MOTION_INSTANT_MS)
+        .hover(|s| s.bg(move || theme().accent))
+        .active(move |s| {
+            if reduce_motion() {
+                s.opacity(0.84)
+            } else {
+                s.opacity(0.88).scale(PRESS_SCALE)
+            }
+        })
+        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
+        .disabled_style(|s| s.opacity(0.45))
+        .child(
+            text(label)
+                .text_sm()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || theme().secondary_foreground),
+        )
+}
+
+/// Renders a high-contrast solid `rounded-full` pill button (`foreground` ink over `background`
+/// when `primary_accent` is false, or brand `primary` fill when true) for Cinema Modern
+/// `Subscribe` and active filter/tab pills.
+pub fn ui_solid_pill_button(
+    label: impl IntoReactive<SharedString>,
+    primary_accent: bool,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
+    let bg_fn = move || {
+        if primary_accent {
+            theme().primary
+        } else {
+            theme().foreground
+        }
+    };
+    let fg_fn = move || {
+        if primary_accent {
+            theme().primary_foreground
+        } else {
+            theme().background
+        }
+    };
+    button()
+        .on_press(on_press)
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .gap_2()
+        .min_h(px(34.0))
+        .px(px(16.0))
+        .py(px(6.0))
+        .rounded_full()
+        .bg(bg_fn)
+        .transition_colors()
+        .duration(MOTION_INSTANT_MS)
+        .hover(move |s| {
+            s.bg(move || {
+                if primary_accent {
+                    theme()
+                        .color("primary-hover")
+                        .unwrap_or_else(|| theme().primary.opacity(0.9))
+                } else {
+                    theme().foreground.opacity(0.86)
+                }
+            })
+        })
+        .active(move |s| {
+            if reduce_motion() {
+                s.opacity(0.82)
+            } else {
+                s.opacity(0.88).scale(PRESS_SCALE)
+            }
+        })
+        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
+        .disabled_style(|s| s.opacity(0.45))
+        .child(
+            text(label)
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(fg_fn),
+        )
+}
+
+/// Renders a slim `32 x 32 px` borderless monochrome icon-only button (`17 px` pure-vector
+/// glyph) with a dark pill hover tooltip floating above it, engineered for the Cinema Modern
+/// Watch control bar (`BelowPlayer` when `on_dark_surface` is false; `InsidePlayer` when true).
+pub fn ui_borderless_icon_tooltip_button(
+    icon: IconId,
+    tooltip_label: impl IntoReactive<SharedString>,
+    active: impl Fn() -> bool + Copy + 'static,
+    on_dark_surface: bool,
+    palette_fn: impl Fn() -> ThemePalette + Copy + 'static,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
+    let label_reactive = tooltip_label.into_reactive();
+    let tip_reactive = label_reactive.clone();
+    let inactive_token = if on_dark_surface {
+        "hud-foreground"
+    } else {
+        "foreground"
+    };
+    let active_token = if on_dark_surface {
+        "hud-foreground"
+    } else {
+        "primary"
+    };
+
+    button()
+        .accessibility_label(move || Some(label_reactive.get()))
+        .selected(active)
+        .on_press(on_press)
+        .tooltip(
+            tooltip()
+                .placement(Placement::Top)
+                .offset(Points(6.0))
+                .delay(120.0)
+                .px_2()
+                .py(px(3.0))
+                .rounded_md()
+                .bg(move || {
+                    theme()
+                        .color("hud-scrim")
+                        .unwrap_or_else(|| theme().foreground)
+                        .opacity(0.92)
+                })
+                .shadow_md()
+                .child(
+                    text(move || tip_reactive.get())
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(move || {
+                            theme()
+                                .color("hud-foreground")
+                                .unwrap_or_else(|| theme().background)
+                        }),
+                ),
+        )
+        .w(px(32.0))
+        .h(px(32.0))
+        .items_center()
+        .justify_center()
+        .rounded_md()
+        .bg(move || {
+            if active() {
+                if on_dark_surface {
+                    theme().primary
+                } else {
+                    theme().primary.opacity(0.14)
+                }
+            } else {
+                AdaptiveColor::TRANSPARENT
+            }
+        })
+        .transition_colors()
+        .duration(MOTION_INSTANT_MS)
+        .hover(move |s| {
+            s.bg(move || {
+                if on_dark_surface {
+                    if active() {
+                        theme()
+                            .color("primary-hover")
+                            .unwrap_or_else(|| theme().primary.opacity(0.9))
+                    } else {
+                        theme()
+                            .color("hud-foreground")
+                            .unwrap_or_else(|| theme().primary_foreground)
+                            .opacity(0.18)
+                    }
+                } else if active() {
+                    theme().primary.opacity(0.22)
+                } else {
+                    theme().accent
+                }
+            })
+        })
+        .active(move |s| {
+            if reduce_motion() {
+                s.opacity(0.82)
+            } else {
+                s.opacity(0.88).scale(ICON_PRESS_SCALE)
+            }
+        })
+        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
+        .disabled_style(|s| s.opacity(0.4))
+        .child(ui_icon_monochrome_state(
+            icon,
+            active,
+            palette_fn,
+            active_token,
+            inactive_token,
+            17.0,
+        ))
+}
+
+/// Renders a soft blue-tinted rounded timestamp badge (`tabular_nums`) using theme tokens
+/// (`icon-blue` with `primary` fallback) for Cinema Modern chapter rows and transcript cues.
+pub fn ui_timestamp_pill(label: impl IntoReactive<SharedString>) -> impl IntoElement {
+    view()
+        .px(px(6.0))
+        .py(px(2.0))
+        .rounded_sm()
+        .bg(move || {
+            theme()
+                .color("icon-blue")
+                .unwrap_or_else(|| theme().primary)
+                .opacity(0.14)
+        })
+        .child(
+            text(label)
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .tabular_nums()
+                .text_color(move || {
+                    theme()
+                        .color("icon-blue")
+                        .unwrap_or_else(|| theme().primary)
+                }),
+        )
 }
 
 /// Renders a high-contrast square icon-only button engineered specifically for dark `#06080d`
@@ -1106,16 +1343,11 @@ pub fn ui_video_card_rich(
                                 .color("progress-track")
                                 .unwrap_or_else(|| theme().muted)
                         })
-                        .child(
-                            view()
-                                .h_full()
-                                .w(relative(clamped_progress))
-                                .bg(move || {
-                                    theme()
-                                        .color("progress-watched")
-                                        .unwrap_or_else(|| theme().primary)
-                                }),
-                        )
+                        .child(view().h_full().w(relative(clamped_progress)).bg(move || {
+                            theme()
+                                .color("progress-watched")
+                                .unwrap_or_else(|| theme().primary)
+                        }))
                 })),
         )
         // Metadata + keyboard-reachable quick actions

@@ -7,15 +7,16 @@
 
 use ecclesia_tube_core::{
     AppIconStyle, AutoplayPolicy, BackendPreference, CaptionBoxStyle, CaptionColorPolicy,
-    CaptionGeometry, ChannelId, ExternalPlayerPreset, IconColorMode, LandingPage, LayoutDensity,
-    MediaQuality, MiniPlayerCorner, MiniPlayerSize, PlayerEngineKind, ProfileId,
-    ProxyInstanceProtocol, ProxyProtocol, ScreenshotDestination, ScreenshotFormat, ShortcutAction,
-    ShortcutPreset, ShortcutScope, ShortsBehavior, SponsorAction, SponsorCategory,
-    StreamFormatMode, SyncTransportKind, TabBarStyle, ThemeFamily, ThemeMode, VideoCodecPreference,
-    VideoFilterPreset, ViewingMode, WatchedProgressMode, WheelAction,
+    CaptionGeometry, ChannelId, ControlBarPlacement, EnhancementBarControls, ExternalPlayerPreset,
+    IconColorMode, LandingPage, LayoutDensity, MediaQuality, MiniPlayerCorner, MiniPlayerSize,
+    PlayerEngineKind, ProfileId, ProxyInstanceProtocol, ProxyProtocol, ScreenshotDestination,
+    ScreenshotFormat, ShortcutAction, ShortcutPreset, ShortcutScope, ShortsBehavior, SponsorAction,
+    SponsorCategory, StreamFormatMode, SyncTransportKind, TabBarStyle, ThemeFamily, ThemeMode,
+    UiLayoutStyle, VideoCodecPreference, VideoFilterPreset, ViewingMode, WatchedProgressMode,
+    WheelAction,
 };
 use ecclesia_tube_store::ExchangeFormat;
-use nsh_base::{button, theme};
+use nsh_base::{button, theme, tooltip};
 use nsh_core::desktop::{
     TitleBarControls, TitleBarOptions, TitleBarStyle, WindowAttributes, WindowKind, WindowPosition,
 };
@@ -31,7 +32,7 @@ use crate::ui::components::{
     ui_pill_toggle, ui_section_header, ui_separator, ui_slider, ui_surface, ui_switch,
 };
 use crate::ui::i18n::{UiLocale, layout_direction};
-use crate::ui::icons::{IconId, icon_svg};
+use crate::ui::icons::{IconId, icon_svg, ui_icon_monochrome_state};
 use crate::ui::theme::{
     CINEMA_BACKDROP_PRESETS, CURATED_ACCENT_SWATCHES, PROFILE_BADGE_COLORS, adaptive_color_from_hex,
 };
@@ -197,25 +198,260 @@ pub(crate) fn settings_window(store: AppStore) -> impl IntoElement {
 
 /// Renders the complete Settings surface (usable both in the standalone OS window and headless checks).
 pub(crate) fn settings_panel_surface(store: AppStore) -> impl IntoElement {
-    let palette_fn = move || store.current_palette();
     let drafts = SettingsDrafts::from_store(store);
+    let is_modern = computed(move || store.ui_layout_style() == UiLayoutStyle::CinemaModern);
+    let active_icon = computed(move || store.settings.with(|s| s.appearance.app_icon));
+    let settings_locked = computed(move || {
+        store.settings.with(|s| s.parental.lock_settings_view)
+            && store.parental_has_passphrase.get()
+            && !store.parental_unlocked.get()
+    });
 
     view()
         .flex_1()
         .w_full()
         .h_full()
-        .bg(move || theme().background)
         .text_color(move || theme().foreground)
         .direction(move || layout_direction(store.locale.get()))
-        // Custom Settings window title bar
+        .child(dynamic(move || {
+            if is_modern.get() {
+                render_cinema_modern_settings_shell(store, drafts, active_icon, settings_locked)
+                    .into_element()
+            } else {
+                render_classic_settings_shell(store, drafts, settings_locked).into_element()
+            }
+        }))
+}
+
+fn render_cinema_modern_settings_shell(
+    store: AppStore,
+    drafts: SettingsDrafts,
+    active_icon: Memo<AppIconStyle>,
+    settings_locked: Memo<bool>,
+) -> impl IntoElement {
+    let palette_fn = move || store.current_palette();
+    view()
+        .flex_1()
+        .w_full()
+        .h_full()
+        .p_4()
+        .gap_4()
+        .bg(move || theme().muted)
+        // Floating rounded studio header card
         .child(
             view()
                 .w_full()
-                .h(px(40.0))
+                .min_h(px(56.0))
                 .px_4()
+                .py_2()
                 .flex_row()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
+                .gap_3()
+                .rounded_xl()
+                .border_1()
+                .border_color(move || theme().border)
+                .bg(move || theme().card)
+                .window_drag(true)
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_3()
+                        .child(
+                            view()
+                                .w(px(32.0))
+                                .h(px(32.0))
+                                .rounded_lg()
+                                .items_center()
+                                .justify_center()
+                                .bg(move || theme().secondary)
+                                .child(dynamic(move || {
+                                    let style = active_icon.get();
+                                    image(ImageSrc::from(SharedString::from(preview_data_uri(
+                                        style,
+                                    ))))
+                                    .w(px(24.0))
+                                    .h(px(24.0))
+                                    .object_fit(ResizeMode::Contain)
+                                })),
+                        )
+                        .child(
+                            view()
+                                .child(
+                                    text(move || store.tr("settings.title"))
+                                        .text_base()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(move || theme().card_foreground),
+                                )
+                                .child(
+                                    text("Ecclesia Tube")
+                                        .text_xs()
+                                        .text_color(move || theme().muted_foreground),
+                                ),
+                        ),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .window_drag(false)
+                        .child(
+                            ui_input(
+                                store.settings_search,
+                                "Search settings...".to_owned(),
+                                |_| {},
+                            )
+                            .w(px(210.0))
+                            .rounded_full(),
+                        )
+                        .child(render_style_quick_switcher(store))
+                        .child(render_quick_locale_toggle(store))
+                        .child(
+                            button()
+                                .accessibility_label("Close settings")
+                                .on_press(move || store.settings_window_open.set(false))
+                                .w(px(32.0))
+                                .h(px(32.0))
+                                .rounded_full()
+                                .items_center()
+                                .justify_center()
+                                .bg(move || theme().secondary)
+                                .hover(|s| {
+                                    s.bg(move || {
+                                        theme()
+                                            .color("caption-close")
+                                            .unwrap_or_else(|| theme().destructive)
+                                    })
+                                })
+                                .child(icon_svg(
+                                    IconId::WindowClose,
+                                    palette_fn,
+                                    "foreground",
+                                    14.0,
+                                )),
+                        ),
+                ),
+        )
+        // Floating two-column studio card grid: category nav card + scrollable content card
+        .child(
+            view()
+                .flex_1()
+                .flex_row()
+                .gap_4()
+                .overflow_hidden()
+                .child(
+                    view()
+                        .w(px(214.0))
+                        .h_full()
+                        .rounded_xl()
+                        .border_1()
+                        .border_color(move || theme().border)
+                        .bg(move || theme().card)
+                        .overflow_hidden()
+                        .child(
+                            scroll()
+                                .w_full()
+                                .h_full()
+                                .child(view().p_2().gap_1().children(
+                                    SettingsCategory::ALL.into_iter().map(move |cat| {
+                                        let is_cur = move || store.settings_category.get() == cat;
+                                        button()
+                                            .selected(is_cur)
+                                            .on_press(move || store.open_settings(cat))
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_2()
+                                            .w_full()
+                                            .px_3()
+                                            .py_2()
+                                            .rounded_lg()
+                                            .bg(move || {
+                                                if is_cur() {
+                                                    theme().primary.opacity(0.14)
+                                                } else {
+                                                    AdaptiveColor::TRANSPARENT
+                                                }
+                                            })
+                                            .hover(move |s| {
+                                                s.bg(move || {
+                                                    if is_cur() {
+                                                        theme().primary.opacity(0.18)
+                                                    } else {
+                                                        theme().secondary
+                                                    }
+                                                })
+                                            })
+                                            .focus_visible(|s| {
+                                                s.outline(px(2.0))
+                                                    .outline_color(move || theme().ring)
+                                            })
+                                            .child(ui_icon_monochrome_state(
+                                                category_icon(cat),
+                                                is_cur,
+                                                palette_fn,
+                                                "primary",
+                                                "muted-foreground",
+                                                16.0,
+                                            ))
+                                            .child(
+                                                text(category_label(cat))
+                                                    .flex_1()
+                                                    .truncate()
+                                                    .text_sm()
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(move || {
+                                                        if is_cur() {
+                                                            theme().primary
+                                                        } else {
+                                                            theme().card_foreground
+                                                        }
+                                                    }),
+                                            )
+                                    }),
+                                )),
+                        ),
+                )
+                .child(
+                    view()
+                        .flex_1()
+                        .h_full()
+                        .rounded_xl()
+                        .border_1()
+                        .border_color(move || theme().border)
+                        .bg(move || theme().card)
+                        .overflow_hidden()
+                        .child(render_settings_body(store, drafts, settings_locked)),
+                ),
+        )
+}
+
+fn render_classic_settings_shell(
+    store: AppStore,
+    drafts: SettingsDrafts,
+    settings_locked: Memo<bool>,
+) -> impl IntoElement {
+    let palette_fn = move || store.current_palette();
+    view()
+        .flex_1()
+        .w_full()
+        .h_full()
+        .bg(move || theme().background)
+        // Custom classic Settings window title bar
+        .child(
+            view()
+                .w_full()
+                .min_h(px(42.0))
+                .px_4()
+                .py_1()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap_2()
                 .bg(move || {
                     theme()
                         .color("tab-strip")
@@ -233,6 +469,7 @@ pub(crate) fn settings_panel_surface(store: AppStore) -> impl IntoElement {
                 .child(
                     view()
                         .flex_row()
+                        .flex_wrap()
                         .items_center()
                         .gap_2()
                         .window_drag(false)
@@ -242,8 +479,9 @@ pub(crate) fn settings_panel_surface(store: AppStore) -> impl IntoElement {
                                 "Search settings...".to_owned(),
                                 |_| {},
                             )
-                            .w(px(240.0)),
+                            .w(px(220.0)),
                         )
+                        .child(render_style_quick_switcher(store))
                         .child(
                             button()
                                 .accessibility_label("Close settings")
@@ -311,59 +549,174 @@ pub(crate) fn settings_panel_surface(store: AppStore) -> impl IntoElement {
                             }),
                         )),
                 )
-                .child(
-                    scroll().flex_1().child(
-                        view().p_5().gap_4().child(dynamic(move || {
-                            let query = store.settings_search.get().trim().to_ascii_lowercase();
-                            if !query.is_empty() {
-                                return render_search_matches(store, &query).into_element();
-                            }
-                            let settings_locked = store
-                                .settings
-                                .with(|s| s.parental.lock_settings_view)
-                                && store.parental_has_passphrase.get()
-                                && !store.parental_unlocked.get();
-                            let cat = store.settings_category.get();
-                            if settings_locked && cat != SettingsCategory::Parental {
-                                return render_parental_section(store, drafts).into_element();
-                            }
-                            match cat {
-                                SettingsCategory::General => {
-                                    render_general_section(store, drafts).into_element()
-                                }
-                                SettingsCategory::Appearance => {
-                                    render_appearance_section(store, drafts).into_element()
-                                }
-                                SettingsCategory::Player => {
-                                    render_player_section(store, drafts).into_element()
-                                }
-                                SettingsCategory::Enrichment => {
-                                    render_enrichment_section(store).into_element()
-                                }
-                                SettingsCategory::DistractionFree => {
-                                    render_distraction_section(store, drafts).into_element()
-                                }
-                                SettingsCategory::Privacy => {
-                                    render_privacy_section(store).into_element()
-                                }
-                                SettingsCategory::Parental => {
-                                    render_parental_section(store, drafts).into_element()
-                                }
-                                SettingsCategory::Proxy => {
-                                    render_proxy_section(store, drafts).into_element()
-                                }
-                                SettingsCategory::Extraction => {
-                                    render_extraction_section(store, drafts).into_element()
-                                }
-                                SettingsCategory::Packs => render_packs_section(store).into_element(),
-                                SettingsCategory::DataAndAbout => {
-                                    render_data_about_section(store, drafts).into_element()
-                                }
-                            }
-                        })),
-                    ),
-                ),
+                .child(render_settings_body(store, drafts, settings_locked)),
         )
+}
+
+fn render_settings_body(
+    store: AppStore,
+    drafts: SettingsDrafts,
+    settings_locked: Memo<bool>,
+) -> impl IntoElement {
+    scroll()
+        .flex_1()
+        .h_full()
+        .child(view().p_5().gap_4().child(dynamic(move || {
+            let query = store.settings_search.get().trim().to_ascii_lowercase();
+            if !query.is_empty() {
+                return render_search_matches(store, &query).into_element();
+            }
+            let locked = settings_locked.get();
+            let cat = store.settings_category.get();
+            if locked && cat != SettingsCategory::Parental {
+                return render_parental_section(store, drafts).into_element();
+            }
+            match cat {
+                SettingsCategory::General => render_general_section(store, drafts).into_element(),
+                SettingsCategory::Appearance => {
+                    render_appearance_section(store, drafts).into_element()
+                }
+                SettingsCategory::Player => render_player_section(store, drafts).into_element(),
+                SettingsCategory::Enrichment => render_enrichment_section(store).into_element(),
+                SettingsCategory::DistractionFree => {
+                    render_distraction_section(store, drafts).into_element()
+                }
+                SettingsCategory::Privacy => render_privacy_section(store).into_element(),
+                SettingsCategory::Parental => render_parental_section(store, drafts).into_element(),
+                SettingsCategory::Proxy => render_proxy_section(store, drafts).into_element(),
+                SettingsCategory::Extraction => {
+                    render_extraction_section(store, drafts).into_element()
+                }
+                SettingsCategory::Packs => render_packs_section(store).into_element(),
+                SettingsCategory::DataAndAbout => {
+                    render_data_about_section(store, drafts).into_element()
+                }
+            }
+        })))
+}
+
+fn render_style_quick_switcher(store: AppStore) -> impl IntoElement {
+    view()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .p(px(2.0))
+        .rounded_full()
+        .border_1()
+        .border_color(move || theme().border)
+        .bg(move || theme().secondary)
+        .children(UiLayoutStyle::ALL.into_iter().map(move |style| {
+            let is_cur = move || store.ui_layout_style() == style;
+            button()
+                .accessibility_label(SharedString::from(format!(
+                    "Switch UI style to {}",
+                    style.display_name()
+                )))
+                .selected(is_cur)
+                .on_press(move || store.set_ui_layout_style(style))
+                .px_3()
+                .py(px(4.0))
+                .rounded_full()
+                .bg(move || {
+                    if is_cur() {
+                        theme().foreground
+                    } else {
+                        AdaptiveColor::TRANSPARENT
+                    }
+                })
+                .hover(move |s| {
+                    s.bg(move || {
+                        if is_cur() {
+                            theme().foreground.opacity(0.9)
+                        } else {
+                            theme().accent
+                        }
+                    })
+                })
+                .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
+                .child(
+                    text(style.display_name())
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(move || {
+                            if is_cur() {
+                                theme().background
+                            } else {
+                                theme().muted_foreground
+                            }
+                        }),
+                )
+        }))
+}
+
+fn render_quick_locale_toggle(store: AppStore) -> impl IntoElement {
+    view()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .p(px(2.0))
+        .rounded_full()
+        .border_1()
+        .border_color(move || theme().border)
+        .bg(move || theme().secondary)
+        .children(
+            [("EN", UiLocale::English), ("AR", UiLocale::Arabic)]
+                .into_iter()
+                .map(move |(code, loc)| {
+                    let is_cur = move || store.locale.get() == loc;
+                    button()
+                        .accessibility_label(SharedString::from(format!("Switch language {code}")))
+                        .selected(is_cur)
+                        .on_press(move || store.set_ui_locale(loc))
+                        .px_2()
+                        .py(px(4.0))
+                        .rounded_full()
+                        .bg(move || {
+                            if is_cur() {
+                                theme().primary
+                            } else {
+                                AdaptiveColor::TRANSPARENT
+                            }
+                        })
+                        .hover(move |s| {
+                            s.bg(move || {
+                                if is_cur() {
+                                    theme().primary
+                                } else {
+                                    theme().accent
+                                }
+                            })
+                        })
+                        .child(
+                            text(code)
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(move || {
+                                    if is_cur() {
+                                        theme().primary_foreground
+                                    } else {
+                                        theme().muted_foreground
+                                    }
+                                }),
+                        )
+                }),
+        )
+}
+
+fn category_icon(cat: SettingsCategory) -> IconId {
+    match cat {
+        SettingsCategory::General => IconId::Settings,
+        SettingsCategory::Appearance => IconId::Palette,
+        SettingsCategory::Player => IconId::Play,
+        SettingsCategory::Enrichment => IconId::Shield,
+        SettingsCategory::DistractionFree => IconId::FocusMode,
+        SettingsCategory::Privacy => IconId::History,
+        SettingsCategory::Parental => IconId::Lock,
+        SettingsCategory::Proxy => IconId::Globe,
+        SettingsCategory::Extraction => IconId::Explore,
+        SettingsCategory::Packs => IconId::Package,
+        SettingsCategory::DataAndAbout => IconId::Sync,
+    }
 }
 
 fn category_label(cat: SettingsCategory) -> &'static str {
@@ -390,12 +743,12 @@ fn render_search_matches(store: AppStore, query: &str) -> View {
             SettingsCategory::General,
         ),
         (
-            "App Icon Picker, Sapphire, Gold Onyx, Ruby Pearl, Jade, Amethyst, Studio Cinema, Themes, OLED, Custom Accent, Secondary Color, UI Scale, Zoom, Density, Full-Width Watch, Comments Beside Video, Chapters Beside Video, Tab Bar Styles, Outlined, Precision Miter, Luminous Colors, Icon Size",
+            "UI Layout Style, Cinema Modern, Classic Desktop, Floating Studio Cards, App Icon Picker, Sapphire, Gold Onyx, Ruby Pearl, Jade, Amethyst, Studio Cinema, Themes, OLED, Custom Accent, Secondary Color, UI Scale, Zoom, Density, Full-Width Watch, Comments Beside Video, Chapters Beside Video, Tab Bar Styles, Outlined, Precision Miter, Luminous Colors, Icon Size",
             "Appearance, Themes & App Icons",
             SettingsCategory::Appearance,
         ),
         (
-            "libmpv, Direct2D, Native, Fullscreen, Quality, Speed, Volume, Volume Boost, Bass, Limiter, Pitch Preservation, Audio Delay, Skip Silence, Audio Output Device, Video Filters, Warm Night, Cinema Contrast, Flip, Rotate, Cinema Dimming, Ambient Glow, Mouse Wheel, AV1, VP9, H.264, 30 fps, Shorts, Sticky Mini-Player, Autoplay Policy, Screenshot, PNG, JPEG, WebP, Clipboard, Loudness Normalization, A-B Loop, Captions, Font Scale, Opacity, External Player, VLC, mpv, IINA, MPC-BE, MPC-HC, PotPlayer, SMPlayer, Celluloid, Clapper, Haruna, Downloads, Concurrency, Filename Template",
+            "Controls, Control Bar, Below Player, Inside Player, Center Control Bar, Cinema Mode, Cinema Preview, libmpv, Direct2D, Native, Fullscreen, Quality, Speed, Volume, Volume Boost, Bass, Limiter, Pitch Preservation, Audio Delay, Skip Silence, Audio Output Device, Video Filters, Warm Night, Cinema Contrast, Flip, Rotate, Cinema Dimming, Ambient Glow, Mouse Wheel, AV1, VP9, H.264, 30 fps, Shorts, Sticky Mini-Player, Autoplay Policy, Screenshot, PNG, JPEG, WebP, Clipboard, Loudness Normalization, A-B Loop, Captions, Font Scale, Opacity, External Player, VLC, mpv, IINA, MPC-BE, MPC-HC, PotPlayer, SMPlayer, Celluloid, Clapper, Haruna, Downloads, Concurrency, Filename Template",
             "Player, Audio, External Players & Downloads",
             SettingsCategory::Player,
         ),
@@ -1075,9 +1428,11 @@ fn render_appearance_section(store: AppStore, drafts: SettingsDrafts) -> impl In
         .child(ui_section_header(
             "Appearance, Themes & Live App Icon Picker",
             Some(SharedString::from(
-                "Curated OKLCH palettes, custom accent overrides, live 6-variant v4 App Icons, 7 tab bar styles, Precision Miter captions, UI scale, and Watch layout.",
+                "Switch live between Cinema Modern and Classic Desktop, customize OKLCH palettes, accents, live 6-variant v4 App Icons, 7 tab bar styles, Precision Miter captions, UI scale, and Watch layout.",
             )),
         ))
+        // Prominent Live UI Layout Style Switcher (Cinema Modern Default vs Classic Desktop)
+        .child(render_ui_style_picker_card(store))
         // Live 6-Variant v4 App Icon Picker (3x2 grid)
         .child(
             ui_surface()
@@ -2408,6 +2763,8 @@ fn render_player_section(store: AppStore, drafts: SettingsDrafts) -> impl IntoEl
                         )),
                 )),
         )
+        // Interactive Controls Customization Card (15 icon toggles + placement + centered expanded bar)
+        .child(render_controls_customization_card(store))
         // Player Enhancement Suite Card 2: Mouse Wheel & Fine Speed
         .child(
             ui_surface()
@@ -2677,98 +3034,7 @@ fn render_player_section(store: AppStore, drafts: SettingsDrafts) -> impl IntoEl
                         )),
                 ))
                 .child(ui_separator())
-                .child(setting_row(
-                    "Lights-Out Cinema Dimming",
-                    "Dim interface outside the video stage and optionally enable subtle ambient glow.",
-                    view()
-                        .gap_2()
-                        .child(ui_switch(
-                            move || {
-                                store
-                                    .settings
-                                    .with(|s| s.player.enhancements.cinema.auto_enable_on_play)
-                            },
-                            "Auto-enable Cinema Dimming on play",
-                            move |on| {
-                                store.update_settings(|s| {
-                                    s.player.enhancements.cinema.auto_enable_on_play = on;
-                                });
-                            },
-                        ))
-                        .child(ui_switch(
-                            move || {
-                                store
-                                    .settings
-                                    .with(|s| s.player.enhancements.cinema.ambient_glow)
-                            },
-                            "Ambient glow behind video stage",
-                            move |on| {
-                                store.update_settings(|s| {
-                                    s.player.enhancements.cinema.ambient_glow = on;
-                                });
-                            },
-                        ))
-                        .child(view().flex_row().flex_wrap().gap_1().children(
-                            CINEMA_BACKDROP_PRESETS.into_iter().map(move |(label, hex)| {
-                                ui_pill_toggle(
-                                    label,
-                                    move || {
-                                        if store.settings.with(|s| {
-                                            s.player
-                                                .enhancements
-                                                .cinema
-                                                .backdrop_hex
-                                                .eq_ignore_ascii_case(hex)
-                                        }) {
-                                            PillState::Selected
-                                        } else {
-                                            PillState::Inactive
-                                        }
-                                    },
-                                    move || {
-                                        store.update_settings(|s| {
-                                            s.player.enhancements.cinema.backdrop_hex =
-                                                hex.to_owned();
-                                        });
-                                    },
-                                )
-                            }),
-                        ))
-                        .child(
-                            view()
-                                .w(px(240.0))
-                                .gap_1()
-                                .child(
-                                    text(move || {
-                                        let pct = (store.settings.with(|s| {
-                                            s.player.enhancements.cinema.backdrop_opacity
-                                        }) * 100.0)
-                                            .round() as u32;
-                                        SharedString::from(format!("Backdrop opacity: {pct}%"))
-                                    })
-                                    .text_xs()
-                                    .tabular_nums()
-                                    .text_color(move || theme().muted_foreground),
-                                )
-                                .child(ui_slider(
-                                    move || {
-                                        f64::from(store.settings.with(|s| {
-                                            s.player.enhancements.cinema.backdrop_opacity
-                                        }))
-                                    },
-                                    0.0,
-                                    0.95,
-                                    0.01,
-                                    "Cinema backdrop opacity",
-                                    move |v| {
-                                        store.update_settings(|s| {
-                                            s.player.enhancements.cinema.backdrop_opacity =
-                                                (v as f32).clamp(0.0, 0.95);
-                                        });
-                                    },
-                                )),
-                        ),
-                )),
+                .child(render_cinema_mode_block(store)),
         )
         // Player Enhancement Suite Card 4: Sticky Mini-Player & Screenshot Capture
         .child(
@@ -6176,4 +6442,896 @@ fn screenshot_dest_pill(
         },
         move || store.update_settings(|s| s.player.screenshot_destination = dest),
     )
+}
+
+fn render_ui_style_picker_card(store: AppStore) -> impl IntoElement {
+    ui_surface()
+        .rounded_xl()
+        .gap_3()
+        .child(
+            view()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    view()
+                        .gap_1()
+                        .child(
+                            text(move || store.tr("ui.style.title"))
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(move || theme().card_foreground),
+                        )
+                        .child(
+                            text("Switch live between Cinema Modern and Classic Desktop across Watch, Browse, Channel, Library, and Settings.")
+                                .text_xs()
+                                .text_color(move || theme().muted_foreground),
+                        ),
+                )
+                .child(ui_button(
+                    "Toggle Style",
+                    ButtonVariant::Secondary,
+                    ControlSize::Xs,
+                    move || store.toggle_ui_layout_style(),
+                )),
+        )
+        .child(
+            view()
+                .flex_row()
+                .flex_wrap()
+                .gap_3()
+                .children(UiLayoutStyle::ALL.into_iter().map(move |style| {
+                    let is_active = move || store.ui_layout_style() == style;
+                    let (title_key, desc_key) = match style {
+                        UiLayoutStyle::CinemaModern => (
+                            "ui.style.cinema_modern",
+                            "ui.style.cinema_modern_desc",
+                        ),
+                        UiLayoutStyle::ClassicDesktop => (
+                            "ui.style.classic_desktop",
+                            "ui.style.classic_desktop_desc",
+                        ),
+                    };
+                    let modern_card = style == UiLayoutStyle::CinemaModern;
+
+                    button()
+                        .accessibility_label(SharedString::from(style.display_name()))
+                        .selected(is_active)
+                        .on_press(move || store.set_ui_layout_style(style))
+                        .w(px(300.0))
+                        .p_4()
+                        .gap_2()
+                        .items_start()
+                        .rounded_xl()
+                        .border_1()
+                        .border_color(move || {
+                            if is_active() {
+                                theme().primary
+                            } else {
+                                theme().border
+                            }
+                        })
+                        .bg(move || {
+                            if is_active() {
+                                theme().primary.opacity(0.08)
+                            } else {
+                                theme().background
+                            }
+                        })
+                        .hover(|s| s.bg(move || theme().accent))
+                        .focus_visible(|s| {
+                            s.outline(px(2.0)).outline_color(move || theme().ring)
+                        })
+                        // Compact visual architecture wireframe strip
+                        .child(
+                            view()
+                                .w_full()
+                                .h(px(46.0))
+                                .p_2()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .rounded_lg()
+                                .bg(move || theme().muted)
+                                .child(
+                                    view()
+                                        .w(px(46.0))
+                                        .h_full()
+                                        .when(modern_card, |v| v.rounded_md())
+                                        .when(!modern_card, |v| {
+                                            v.rounded_sm()
+                                                .border_1()
+                                                .border_color(move || theme().border)
+                                        })
+                                        .bg(move || theme().card),
+                                )
+                                .child(
+                                    view()
+                                        .flex_1()
+                                        .h_full()
+                                        .gap_1()
+                                        .justify_center()
+                                        .child(
+                                            view()
+                                                .w_full()
+                                                .h(px(14.0))
+                                                .when(modern_card, |v| v.rounded_full())
+                                                .when(!modern_card, |v| v.rounded_sm())
+                                                .bg(move || {
+                                                    if is_active() {
+                                                        theme().primary.opacity(0.65)
+                                                    } else {
+                                                        theme().secondary
+                                                    }
+                                                }),
+                                        )
+                                        .child(
+                                            view()
+                                                .w(px(110.0))
+                                                .h(px(8.0))
+                                                .rounded_full()
+                                                .bg(move || theme().card),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            view()
+                                .w_full()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    text(move || store.tr(title_key))
+                                        .text_sm()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(move || theme().foreground),
+                                )
+                                .child(when(is_active, || {
+                                    ui_badge("Active", BadgeTone::Primary)
+                                })),
+                        )
+                        .child(
+                            text(move || store.tr(desc_key))
+                                .text_xs()
+                                .text_color(move || theme().muted_foreground),
+                        )
+                })),
+        )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ControlToggleId {
+    LoopVideo,
+    StopPlayback,
+    VolumeBooster,
+    CinemaMode,
+    TheaterMode,
+    PopoutPip,
+    SpeedDecrease,
+    SpeedIndicator,
+    SpeedIncrease,
+    VideoFilters,
+    FlipHorizontal,
+    RotateVideo,
+    Screenshot,
+    Shortcuts,
+    Settings,
+}
+
+impl ControlToggleId {
+    const ALL: [Self; 15] = [
+        Self::LoopVideo,
+        Self::StopPlayback,
+        Self::VolumeBooster,
+        Self::CinemaMode,
+        Self::TheaterMode,
+        Self::PopoutPip,
+        Self::SpeedDecrease,
+        Self::SpeedIndicator,
+        Self::SpeedIncrease,
+        Self::VideoFilters,
+        Self::FlipHorizontal,
+        Self::RotateVideo,
+        Self::Screenshot,
+        Self::Shortcuts,
+        Self::Settings,
+    ];
+
+    const fn icon(self) -> IconId {
+        match self {
+            Self::LoopVideo => IconId::RepeatOne,
+            Self::StopPlayback => IconId::StopSquare,
+            Self::VolumeBooster => IconId::VolumeBoost,
+            Self::CinemaMode => IconId::CinemaDim,
+            Self::TheaterMode => IconId::Theater,
+            Self::PopoutPip => IconId::PictureInPicture,
+            Self::SpeedDecrease => IconId::SpeedDown,
+            Self::SpeedIndicator => IconId::Speed,
+            Self::SpeedIncrease => IconId::SpeedUp,
+            Self::VideoFilters => IconId::Sliders,
+            Self::FlipHorizontal => IconId::FlipHorizontal,
+            Self::RotateVideo => IconId::RotateCw,
+            Self::Screenshot => IconId::Screenshot,
+            Self::Shortcuts => IconId::Keyboard,
+            Self::Settings => IconId::Settings,
+        }
+    }
+
+    const fn i18n_key(self) -> &'static str {
+        match self {
+            Self::LoopVideo => "controls.icon.loop_video",
+            Self::StopPlayback => "controls.icon.stop_playback",
+            Self::VolumeBooster => "controls.icon.volume_booster",
+            Self::CinemaMode => "controls.icon.cinema_mode",
+            Self::TheaterMode => "controls.icon.theater_mode",
+            Self::PopoutPip => "controls.icon.popout_pip",
+            Self::SpeedDecrease => "controls.icon.speed_decrease",
+            Self::SpeedIndicator => "controls.icon.speed_indicator",
+            Self::SpeedIncrease => "controls.icon.speed_increase",
+            Self::VideoFilters => "controls.icon.video_filters",
+            Self::FlipHorizontal => "controls.icon.flip_horizontal",
+            Self::RotateVideo => "controls.icon.rotate_video",
+            Self::Screenshot => "controls.icon.screenshot",
+            Self::Shortcuts => "controls.icon.shortcuts",
+            Self::Settings => "controls.icon.settings",
+        }
+    }
+
+    const fn is_enabled(self, c: EnhancementBarControls) -> bool {
+        match self {
+            Self::LoopVideo => c.loop_video,
+            Self::StopPlayback => c.stop_playback,
+            Self::VolumeBooster => c.volume_booster,
+            Self::CinemaMode => c.cinema_mode,
+            Self::TheaterMode => c.theater_mode,
+            Self::PopoutPip => c.popout_pip,
+            Self::SpeedDecrease => c.speed_decrease,
+            Self::SpeedIndicator => c.speed_indicator,
+            Self::SpeedIncrease => c.speed_increase,
+            Self::VideoFilters => c.video_filters,
+            Self::FlipHorizontal => c.flip_horizontal,
+            Self::RotateVideo => c.rotate_video,
+            Self::Screenshot => c.screenshot,
+            Self::Shortcuts => c.shortcuts,
+            Self::Settings => c.settings,
+        }
+    }
+
+    fn toggle(self, c: &mut EnhancementBarControls) {
+        match self {
+            Self::LoopVideo => c.loop_video = !c.loop_video,
+            Self::StopPlayback => c.stop_playback = !c.stop_playback,
+            Self::VolumeBooster => c.volume_booster = !c.volume_booster,
+            Self::CinemaMode => c.cinema_mode = !c.cinema_mode,
+            Self::TheaterMode => c.theater_mode = !c.theater_mode,
+            Self::PopoutPip => c.popout_pip = !c.popout_pip,
+            Self::SpeedDecrease => c.speed_decrease = !c.speed_decrease,
+            Self::SpeedIndicator => c.speed_indicator = !c.speed_indicator,
+            Self::SpeedIncrease => c.speed_increase = !c.speed_increase,
+            Self::VideoFilters => c.video_filters = !c.video_filters,
+            Self::FlipHorizontal => c.flip_horizontal = !c.flip_horizontal,
+            Self::RotateVideo => c.rotate_video = !c.rotate_video,
+            Self::Screenshot => c.screenshot = !c.screenshot,
+            Self::Shortcuts => c.shortcuts = !c.shortcuts,
+            Self::Settings => c.settings = !c.settings,
+        }
+    }
+}
+
+fn render_controls_customization_card(store: AppStore) -> impl IntoElement {
+    let palette_fn = move || store.current_palette();
+    ui_surface()
+        .rounded_xl()
+        .gap_3()
+        .child(
+            view()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    view()
+                        .gap_1()
+                        .child(
+                            text(move || store.tr("controls.title"))
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(move || theme().card_foreground),
+                        )
+                        .child(
+                            text("Toggle individual Watch bar icons (hover any tile to inspect its label) and choose bar placement.")
+                                .text_xs()
+                                .text_color(move || theme().muted_foreground),
+                        ),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .child(ui_button(
+                            "Enable All",
+                            ButtonVariant::Secondary,
+                            ControlSize::Xs,
+                            move || {
+                                store.update_settings(|s| {
+                                    s.player.enhancements.visible_controls =
+                                        EnhancementBarControls::default();
+                                });
+                            },
+                        ))
+                        .child(ui_button(
+                            "Reset Bar",
+                            ButtonVariant::Ghost,
+                            ControlSize::Xs,
+                            move || {
+                                store.update_settings(|s| {
+                                    s.player.enhancements.visible_controls =
+                                        EnhancementBarControls::default();
+                                    s.player.enhancements.control_bar_placement =
+                                        ControlBarPlacement::BelowPlayer;
+                                    s.player.enhancements.center_control_bar_expanded = true;
+                                });
+                            },
+                        )),
+                ),
+        )
+        // 15 Checkbox + Monochrome Icon + Hover Tooltip tiles
+        .child(
+            view()
+                .flex_row()
+                .flex_wrap()
+                .gap_2()
+                .children(ControlToggleId::ALL.into_iter().map(move |item| {
+                    let is_checked = move || {
+                        store
+                            .settings
+                            .with(|s| item.is_enabled(s.player.enhancements.visible_controls))
+                    };
+                    button()
+                        .accessibility_label(move || Some(store.tr(item.i18n_key())))
+                        .selected(is_checked)
+                        .on_press(move || {
+                            store.update_settings(|s| {
+                                item.toggle(&mut s.player.enhancements.visible_controls);
+                            });
+                        })
+                        .tooltip(
+                            tooltip()
+                                .placement(Placement::Top)
+                                .offset(Points(6.0))
+                                .delay(120.0)
+                                .px_2()
+                                .py(px(3.0))
+                                .rounded_md()
+                                .bg(move || {
+                                    theme()
+                                        .color("hud-scrim")
+                                        .unwrap_or_else(|| theme().foreground)
+                                        .opacity(0.92)
+                                })
+                                .shadow_md()
+                                .child(
+                                    text(move || store.tr(item.i18n_key()))
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(move || {
+                                            theme()
+                                                .color("hud-foreground")
+                                                .unwrap_or_else(|| theme().background)
+                                        }),
+                                ),
+                        )
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .px_3()
+                        .py_2()
+                        .rounded_lg()
+                        .border_1()
+                        .border_color(move || {
+                            if is_checked() {
+                                theme().primary.opacity(0.55)
+                            } else {
+                                theme().border
+                            }
+                        })
+                        .bg(move || {
+                            if is_checked() {
+                                theme().primary.opacity(0.08)
+                            } else {
+                                theme().background
+                            }
+                        })
+                        .hover(|s| s.bg(move || theme().accent))
+                        .focus_visible(|s| {
+                            s.outline(px(2.0)).outline_color(move || theme().ring)
+                        })
+                        .child(
+                            view()
+                                .w(px(16.0))
+                                .h(px(16.0))
+                                .rounded_sm()
+                                .border_1()
+                                .items_center()
+                                .justify_center()
+                                .border_color(move || {
+                                    if is_checked() {
+                                        theme().primary
+                                    } else {
+                                        theme().border
+                                    }
+                                })
+                                .bg(move || {
+                                    if is_checked() {
+                                        theme().primary
+                                    } else {
+                                        AdaptiveColor::TRANSPARENT
+                                    }
+                                })
+                                .child(when(is_checked, move || {
+                                    icon_svg(IconId::Check, palette_fn, "primary-foreground", 11.0)
+                                })),
+                        )
+                        .child(ui_icon_monochrome_state(
+                            item.icon(),
+                            is_checked,
+                            palette_fn,
+                            "foreground",
+                            "muted-foreground",
+                            18.0,
+                        ))
+                })),
+        )
+        .child(ui_separator())
+        // Radio placement options (InsidePlayer vs BelowPlayer)
+        .child(
+            view()
+                .gap_2()
+                .children(
+                    [
+                        (
+                            ControlBarPlacement::InsidePlayer,
+                            "controls.placement_inside",
+                        ),
+                        (
+                            ControlBarPlacement::BelowPlayer,
+                            "controls.placement_below",
+                        ),
+                    ]
+                    .into_iter()
+                    .map(move |(placement, label_key)| {
+                        let is_selected = move || {
+                            store
+                                .settings
+                                .with(|s| s.player.enhancements.control_bar_placement == placement)
+                        };
+                        button()
+                            .accessibility_label(move || Some(store.tr(label_key)))
+                            .selected(is_selected)
+                            .on_press(move || {
+                                store.update_settings(|s| {
+                                    s.player.enhancements.control_bar_placement = placement;
+                                });
+                            })
+                            .w_full()
+                            .flex_row()
+                            .items_center()
+                            .gap_3()
+                            .px_3()
+                            .py_2()
+                            .rounded_lg()
+                            .border_1()
+                            .border_color(move || {
+                                if is_selected() {
+                                    theme().primary
+                                } else {
+                                    theme().border
+                                }
+                            })
+                            .bg(move || {
+                                if is_selected() {
+                                    theme().primary.opacity(0.08)
+                                } else {
+                                    theme().background
+                                }
+                            })
+                            .hover(|s| s.bg(move || theme().accent))
+                            .focus_visible(|s| {
+                                s.outline(px(2.0)).outline_color(move || theme().ring)
+                            })
+                            .child(
+                                view()
+                                    .w(px(16.0))
+                                    .h(px(16.0))
+                                    .rounded_full()
+                                    .border_2()
+                                    .items_center()
+                                    .justify_center()
+                                    .border_color(move || {
+                                        if is_selected() {
+                                            theme().primary
+                                        } else {
+                                            theme().muted_foreground
+                                        }
+                                    })
+                                    .child(when(is_selected, || {
+                                        view()
+                                            .w(px(8.0))
+                                            .h(px(8.0))
+                                            .rounded_full()
+                                            .bg(move || theme().primary)
+                                    })),
+                            )
+                            .child(
+                                text(move || store.tr(label_key))
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(move || theme().foreground),
+                            )
+                    }),
+                ),
+        )
+        .child(ui_separator())
+        // Center control bar switch
+        .child(ui_switch(
+            move || {
+                store
+                    .settings
+                    .with(|s| s.player.enhancements.center_control_bar_expanded)
+            },
+            move || store.tr("controls.center_expanded"),
+            move |on| {
+                store.update_settings(|s| {
+                    s.player.enhancements.center_control_bar_expanded = on;
+                });
+            },
+        ))
+}
+
+fn render_cinema_mode_block(store: AppStore) -> impl IntoElement {
+    let palette_fn = move || store.current_palette();
+    view()
+        .gap_3()
+        .child(
+            view()
+                .flex_row()
+                .flex_wrap()
+                .items_start()
+                .justify_between()
+                .gap_4()
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w(px(240.0))
+                        .gap_2()
+                        .child(
+                            text("Lights-Out Cinema Dimming")
+                                .text_sm()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(move || theme().foreground),
+                        )
+                        .child(
+                            text("Dim the interface outside the video stage, pick a backdrop tint, and preview the effect live.")
+                                .text_xs()
+                                .text_color(move || theme().muted_foreground),
+                        )
+                        .child(ui_switch(
+                            move || {
+                                store
+                                    .settings
+                                    .with(|s| s.player.enhancements.cinema.auto_enable_on_play)
+                            },
+                            "Auto-enable Cinema Dimming on play",
+                            move |on| {
+                                store.update_settings(|s| {
+                                    s.player.enhancements.cinema.auto_enable_on_play = on;
+                                });
+                            },
+                        ))
+                        .child(ui_switch(
+                            move || {
+                                store
+                                    .settings
+                                    .with(|s| s.player.enhancements.cinema.ambient_glow)
+                            },
+                            "Ambient glow behind video stage",
+                            move |on| {
+                                store.update_settings(|s| {
+                                    s.player.enhancements.cinema.ambient_glow = on;
+                                });
+                            },
+                        ))
+                        .child(view().flex_row().flex_wrap().gap_1().children(
+                            CINEMA_BACKDROP_PRESETS.into_iter().map(move |(label, hex)| {
+                                let is_cur = move || {
+                                    store.settings.with(|s| {
+                                        s.player
+                                            .enhancements
+                                            .cinema
+                                            .backdrop_hex
+                                            .eq_ignore_ascii_case(hex)
+                                    })
+                                };
+                                button()
+                                    .accessibility_label(SharedString::from(format!(
+                                        "Cinema backdrop {label}"
+                                    )))
+                                    .selected(is_cur)
+                                    .on_press(move || {
+                                        store.update_settings(|s| {
+                                            s.player.enhancements.cinema.backdrop_hex =
+                                                hex.to_owned();
+                                        });
+                                    })
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .min_h(px(28.0))
+                                    .px_3()
+                                    .py_1()
+                                    .rounded_full()
+                                    .border_1()
+                                    .border_color(move || {
+                                        if is_cur() {
+                                            theme().primary
+                                        } else {
+                                            theme().border
+                                        }
+                                    })
+                                    .bg(move || {
+                                        if is_cur() {
+                                            theme().primary.opacity(0.14)
+                                        } else {
+                                            theme().secondary
+                                        }
+                                    })
+                                    .hover(|s| s.bg(move || theme().accent))
+                                    .child(
+                                        view()
+                                            .w(px(12.0))
+                                            .h(px(12.0))
+                                            .rounded_full()
+                                            .border_1()
+                                            .border_color(move || theme().border)
+                                            .bg(adaptive_color_from_hex(hex, 1.0)),
+                                    )
+                                    .child(
+                                        text(label)
+                                            .text_xs()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(move || theme().foreground),
+                                    )
+                            }),
+                        ))
+                        .child(
+                            view()
+                                .w(px(250.0))
+                                .gap_1()
+                                .child(
+                                    text(move || {
+                                        let pct = (store.settings.with(|s| {
+                                            s.player.enhancements.cinema.backdrop_opacity
+                                        }) * 100.0)
+                                            .round() as u32;
+                                        SharedString::from(format!("Backdrop opacity: {pct}%"))
+                                    })
+                                    .text_xs()
+                                    .tabular_nums()
+                                    .text_color(move || theme().muted_foreground),
+                                )
+                                .child(ui_slider(
+                                    move || {
+                                        f64::from(store.settings.with(|s| {
+                                            s.player.enhancements.cinema.backdrop_opacity
+                                        }))
+                                    },
+                                    0.0,
+                                    0.95,
+                                    0.01,
+                                    "Cinema backdrop opacity",
+                                    move |v| {
+                                        store.update_settings(|s| {
+                                            s.player.enhancements.cinema.backdrop_opacity =
+                                                (v as f32).clamp(0.0, 0.95);
+                                        });
+                                    },
+                                )),
+                        ),
+                )
+                // Live Mini-Player Dimmed Backdrop Preview Card
+                .child(
+                    view()
+                        .w(px(320.0))
+                        .gap_1()
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    text(move || store.tr("cinema.preview_title"))
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(move || theme().card_foreground),
+                                )
+                                .child(
+                                    text(move || {
+                                        let pct = (store.settings.with(|s| {
+                                            s.player.enhancements.cinema.backdrop_opacity
+                                        }) * 100.0)
+                                            .round() as u32;
+                                        SharedString::from(format!("{pct}% dim"))
+                                    })
+                                    .text_xs()
+                                    .tabular_nums()
+                                    .text_color(move || theme().muted_foreground),
+                                ),
+                        )
+                        .child(
+                            view()
+                                .relative()
+                                .w(px(320.0))
+                                .h(px(168.0))
+                                .rounded_xl()
+                                .overflow_hidden()
+                                .border_1()
+                                .border_color(move || theme().border)
+                                .bg(move || theme().background)
+                                // Simulated underlying Watch stage frame so live opacity dimming is unmistakable
+                                .child(
+                                    view()
+                                        .w_full()
+                                        .h_full()
+                                        .p_2()
+                                        .gap_2()
+                                        .child(
+                                            view()
+                                                .w_full()
+                                                .h(px(14.0))
+                                                .rounded_full()
+                                                .bg(move || theme().secondary),
+                                        )
+                                        .child(
+                                            view()
+                                                .flex_1()
+                                                .flex_row()
+                                                .gap_2()
+                                                .child(
+                                                    view()
+                                                        .flex_1()
+                                                        .h_full()
+                                                        .rounded_md()
+                                                        .bg(move || theme().muted),
+                                                )
+                                                .child(
+                                                    view()
+                                                        .w(px(64.0))
+                                                        .h_full()
+                                                        .gap_1()
+                                                        .child(
+                                                            view()
+                                                                .w_full()
+                                                                .h(px(34.0))
+                                                                .rounded_sm()
+                                                                .bg(move || theme().secondary),
+                                                        )
+                                                        .child(
+                                                            view()
+                                                                .w_full()
+                                                                .h(px(34.0))
+                                                                .rounded_sm()
+                                                                .bg(move || theme().secondary),
+                                                        )
+                                                        .child(
+                                                            view()
+                                                                .w_full()
+                                                                .flex_1()
+                                                                .rounded_sm()
+                                                                .bg(move || theme().secondary),
+                                                        ),
+                                                ),
+                                        ),
+                                )
+                                // Live dimmed backdrop scrim layer
+                                .child(
+                                    view().absolute().inset_0().bg(move || {
+                                        let (hex, opacity) = store.settings.with(|s| {
+                                            (
+                                                s.player.enhancements.cinema.backdrop_hex.clone(),
+                                                s.player.enhancements.cinema.backdrop_opacity,
+                                            )
+                                        });
+                                        adaptive_color_from_hex(&hex, opacity)
+                                    }),
+                                )
+                                // Undimmed centered 16:9 mini-player stage
+                                .child(
+                                    view()
+                                        .absolute()
+                                        .inset_0()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(
+                                            view()
+                                                .w(px(192.0))
+                                                .h(px(108.0))
+                                                .rounded_lg()
+                                                .overflow_hidden()
+                                                .border_2()
+                                                .border_color(move || {
+                                                    if store.settings.with(|s| {
+                                                        s.player.enhancements.cinema.ambient_glow
+                                                    }) {
+                                                        theme().primary.opacity(0.78)
+                                                    } else {
+                                                        theme()
+                                                            .color("hud-foreground")
+                                                            .unwrap_or_else(|| theme().border)
+                                                            .opacity(0.22)
+                                                    }
+                                                })
+                                                .bg(move || {
+                                                    theme()
+                                                        .color("video-stage")
+                                                        .unwrap_or_else(|| theme().foreground)
+                                                })
+                                                .items_center()
+                                                .justify_center()
+                                                .child(
+                                                    view()
+                                                        .w(px(36.0))
+                                                        .h(px(36.0))
+                                                        .rounded_full()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .bg(move || {
+                                                            theme()
+                                                                .color("hud-foreground")
+                                                                .unwrap_or_else(|| {
+                                                                    theme().background
+                                                                })
+                                                                .opacity(0.16)
+                                                        })
+                                                        .child(icon_svg(
+                                                            IconId::Play,
+                                                            palette_fn,
+                                                            "hud-foreground",
+                                                            16.0,
+                                                        )),
+                                                )
+                                                .child(
+                                                    view()
+                                                        .absolute()
+                                                        .bottom_0()
+                                                        .left_0()
+                                                        .right_0()
+                                                        .h(px(4.0))
+                                                        .bg(move || {
+                                                            theme()
+                                                                .color("progress-track")
+                                                                .unwrap_or_else(|| theme().muted)
+                                                        })
+                                                        .child(
+                                                            view()
+                                                                .h_full()
+                                                                .w(relative(0.58))
+                                                                .bg(move || {
+                                                                    theme()
+                                                                        .color("progress-watched")
+                                                                        .unwrap_or_else(|| {
+                                                                            theme().primary
+                                                                        })
+                                                                }),
+                                                        ),
+                                                ),
+                                        ),
+                                ),
+                        ),
+                ),
+        )
 }

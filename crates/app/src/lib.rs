@@ -25,7 +25,7 @@ use crate::shell::{
     title_bar::{title_bar, title_bar_popovers},
     tray_menu::bind_desktop_integrations,
 };
-use crate::state::{AppRoute, AppStore};
+use crate::state::{AppRoute, AppStore, SidebarMode};
 use crate::ui::i18n::layout_direction;
 use crate::views::{
     browse::{channels_view, explore_view, hashtag_view, search_results_view, subscriptions_view},
@@ -128,16 +128,10 @@ fn mount_shell(store: AppStore) -> impl IntoElement {
                 .text_color(move || theme().foreground)
                 .direction(move || layout_direction(store.locale.get()))
                 // Zone 1: Unified Precision Miter title bar + 7-style power tab bar (hidden in true fullscreen)
-                .child(when(
-                    move || !is_fullscreen.get(),
-                    move || title_bar(store),
-                ))
+                .child(when(move || !is_fullscreen.get(), move || title_bar(store)))
                 // Zone 2: Omnibar (hidden in true fullscreen)
-                .child(when(
-                    move || !is_fullscreen.get(),
-                    move || omnibar(store),
-                ))
-                // Zones 3-5: Collapsible Sidebar (hidden in true fullscreen) + Primary Content Stage
+                .child(when(move || !is_fullscreen.get(), move || omnibar(store)))
+                // Zones 3-5: 3-Click Collapsible Sidebar (unmounted when Hidden or fullscreen) + Primary Content Stage
                 .child(
                     view()
                         .flex_1()
@@ -145,7 +139,10 @@ fn mount_shell(store: AppStore) -> impl IntoElement {
                         .flex_row()
                         .overflow_hidden()
                         .child(when(
-                            move || !is_fullscreen.get(),
+                            move || {
+                                !is_fullscreen.get()
+                                    && !matches!(store.sidebar_mode.get(), SidebarMode::Hidden)
+                            },
                             move || sidebar(store),
                         ))
                         .child(
@@ -246,7 +243,7 @@ pub fn test_root() -> Root {
 
 #[cfg(test)]
 mod tests {
-    use ecclesia_tube_core::{AppIconStyle, TabBarStyle, ThemeFamily, VideoId};
+    use ecclesia_tube_core::{AppIconStyle, TabBarStyle, ThemeFamily, UiLayoutStyle, VideoId};
     use nsh_engine::EngineConfig;
     use nsh_testing::Headless;
 
@@ -469,10 +466,59 @@ mod tests {
         pip.wait_for("label:PiP playback timeline")?;
         pip.wait_for("label:Close Picture-in-Picture")?;
         pip.wait_for("label:Play or pause PiP")?;
-        pip.wait_for("label:Seek backward 10 seconds")?;
-        pip.wait_for("label:Seek forward 10 seconds")?;
+        pip.wait_for("label:Seek backward 5 seconds")?;
+        pip.wait_for("label:Seek forward 5 seconds")?;
         pip.wait_for("label:Toggle PiP mute")?;
+        pip.wait_for("label:PiP volume")?;
+        pip.wait_for("label:PiP playback speed")?;
+        pip.wait_for("label:Open in Fullscreen")?;
         assert!(pip.shows("Zero-Airspace DirectComposition Video Pipelines in Pure Rust"));
+        Ok(())
+    }
+
+    #[component]
+    fn TestHiddenSidebarClassicDesktopApp() -> impl IntoElement {
+        let store = AppStore::new(true);
+        assert_eq!(store.ui_layout_style(), UiLayoutStyle::CinemaModern);
+        assert_eq!(store.sidebar_mode.get_untracked(), SidebarMode::Expanded);
+        store.cycle_sidebar_mode();
+        assert_eq!(store.sidebar_mode.get_untracked(), SidebarMode::Rail);
+        store.cycle_sidebar_mode();
+        assert_eq!(store.sidebar_mode.get_untracked(), SidebarMode::Hidden);
+        store.set_ui_layout_style(UiLayoutStyle::ClassicDesktop);
+        assert_eq!(store.ui_layout_style(), UiLayoutStyle::ClassicDesktop);
+        mount_shell(store)
+    }
+
+    #[component]
+    fn TestSidebarCycleBackToExpandedCinemaModernApp() -> impl IntoElement {
+        let store = AppStore::new(true);
+        store.cycle_sidebar_mode();
+        store.cycle_sidebar_mode();
+        store.cycle_sidebar_mode();
+        assert_eq!(store.sidebar_mode.get_untracked(), SidebarMode::Expanded);
+        store.toggle_ui_layout_style();
+        assert_eq!(store.ui_layout_style(), UiLayoutStyle::ClassicDesktop);
+        store.toggle_ui_layout_style();
+        assert_eq!(store.ui_layout_style(), UiLayoutStyle::CinemaModern);
+        mount_shell(store)
+    }
+
+    #[test]
+    fn headless_sidebar_three_click_cycle_and_ui_layout_style_switch() -> Result<(), String> {
+        let mut hidden_classic = Headless::start(desktop_config(Root::of::<
+            TestHiddenSidebarClassicDesktopApp,
+        >()))
+        .map_err(|e| e.to_string())?;
+        hidden_classic.wait_for("Ctrl+K")?;
+        assert!(!hidden_classic.shows("Subscription folders"));
+
+        let mut expanded_modern = Headless::start(desktop_config(Root::of::<
+            TestSidebarCycleBackToExpandedCinemaModernApp,
+        >()))
+        .map_err(|e| e.to_string())?;
+        expanded_modern.wait_for("Subscription folders")?;
+        assert!(expanded_modern.shows("Ctrl+K"));
         Ok(())
     }
 }

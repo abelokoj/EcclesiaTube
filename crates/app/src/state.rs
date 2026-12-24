@@ -24,9 +24,9 @@ use ecclesia_tube_core::{
     ShortcutPreset, ShortcutRegistry, ShortsBehavior, SponsorAction, SponsorCategory,
     SponsorSegment, StreamFormatMode, StreamManifest, StudyNoteRecord, Subscription,
     SubscriptionFolder, SyncTransportKind, TabBarStyle, TabId, ThemeFamily, ThemeMode,
-    TranscriptCue, VideoDetails, VideoFilterPreset, VideoFilterSettings, VideoId, VideoPlayability,
-    VideoRotation, VideoSummary, VideoTransformSettings, ViewingMode, WatchHistoryStats,
-    WatchQueue, WatchedProgressMode, WheelAction,
+    TranscriptCue, UiLayoutStyle, VideoDetails, VideoFilterPreset, VideoFilterSettings, VideoId,
+    VideoPlayability, VideoRotation, VideoSummary, VideoTransformSettings, ViewingMode,
+    WatchHistoryStats, WatchQueue, WatchedProgressMode, WheelAction,
 };
 use ecclesia_tube_downloads::DownloadManager;
 use ecclesia_tube_enrich::{
@@ -204,15 +204,15 @@ pub(crate) struct WorkspaceTab {
     pub(crate) forward_stack: Vec<AppRoute>,
 }
 
-/// Left navigation sidebar collapse state.
+/// Left navigation sidebar 3-click collapse cycle (`Expanded -> Rail -> Hidden -> Expanded`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SidebarMode {
-    /// Full `236 px` navigation rail with labels, folders, and channels.
+    /// Full `174 px` navigation sidebar with icons, text labels, folders, and channels.
     Expanded,
-    /// Compact `184 px` rail.
-    Compact,
-    /// Icon-only `60 px` rail.
+    /// Compact `54 px` icon-only rail with hover tooltips on every navigation item.
     Rail,
+    /// Completely hidden (`0 px`, unmounted) so Watch and Browse fill 100% width.
+    Hidden,
 }
 
 /// Card vs list browse layout mode.
@@ -2680,15 +2680,41 @@ impl AppStore {
         self.update_settings(|s| s.appearance.density = density);
     }
 
-    /// Cycles the left navigation sidebar between `Expanded`, `Compact`, and `Rail`.
+    /// Cycles the left navigation sidebar across 3 clicks:
+    /// `Expanded (174 px) -> Rail (54 px icons only) -> Hidden (0 px) -> Expanded`.
     pub(crate) fn cycle_sidebar_mode(&self) {
         self.sidebar_mode.update(|mode| {
             *mode = match *mode {
-                SidebarMode::Expanded => SidebarMode::Compact,
-                SidebarMode::Compact => SidebarMode::Rail,
-                SidebarMode::Rail => SidebarMode::Expanded,
+                SidebarMode::Expanded => SidebarMode::Rail,
+                SidebarMode::Rail => SidebarMode::Hidden,
+                SidebarMode::Hidden => SidebarMode::Expanded,
             };
         });
+    }
+
+    /// Returns the currently active UI layout style (`CinemaModern` default or `ClassicDesktop`).
+    #[must_use]
+    pub(crate) fn ui_layout_style(&self) -> UiLayoutStyle {
+        self.settings.with(|s| s.appearance.ui_layout_style)
+    }
+
+    /// Switches the active UI layout style live and persists it to settings.
+    pub(crate) fn set_ui_layout_style(&self, style: UiLayoutStyle) {
+        self.update_settings(|s| s.appearance.ui_layout_style = style);
+        self.status_toast
+            .set(Some(format!("UI Style: {}", style.display_name())));
+    }
+
+    /// Toggles live between `UiLayoutStyle::CinemaModern` and `UiLayoutStyle::ClassicDesktop`.
+    pub(crate) fn toggle_ui_layout_style(&self) {
+        let next = match self
+            .settings
+            .with_untracked(|s| s.appearance.ui_layout_style)
+        {
+            UiLayoutStyle::CinemaModern => UiLayoutStyle::ClassicDesktop,
+            UiLayoutStyle::ClassicDesktop => UiLayoutStyle::CinemaModern,
+        };
+        self.set_ui_layout_style(next);
     }
 
     /// Toggles the right Watch Context Drawer completely open or hidden (`0 px`).
@@ -4292,6 +4318,13 @@ impl AppStore {
                 let _ = engine.seek(target);
             }
         }
+    }
+
+    /// Stops active playback, seeks back to `0:00`, and pauses the native video engine.
+    pub(crate) fn stop_playback(&self) {
+        self.set_playing(false);
+        self.seek_to(0.0);
+        self.show_osd("Playback stopped");
     }
 
     /// Sets playback rate (`0.07..=16.0`) and updates the live native player immediately.
