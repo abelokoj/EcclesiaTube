@@ -1291,14 +1291,65 @@ mod tests {
         let base = format!("http://{addr}");
         let base_srv = base.clone();
 
-        // Expect: 3 VISIONOS visitor_id + 3 VISIONOS player + 6 VISIONOS 403 probes (vid+aud)
-        //       + 1 IOS_PRODUCER visitor_id + 1 IOS_PRODUCER player + 2 IOS_PRODUCER 206 probes.
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let done_srv = Arc::clone(&done);
+        listener.set_nonblocking(true).expect("nonblocking");
+
+        // Serves VISIONOS (403 mid-stream probe) and IOS_PRODUCER (206 mid-stream probe),
+        // draining full HTTP POST bodies before closing so Windows loopback never sends RST.
         let server = thread::spawn(move || {
-            for _ in 0..16 {
-                let (mut stream, _) = listener.accept().expect("accept");
-                let mut buf = [0u8; 8192];
-                let n = stream.read(&mut buf).expect("read");
-                let req = String::from_utf8_lossy(&buf[..n]);
+            while !done_srv.load(Ordering::Acquire) {
+                let mut stream = match listener.accept() {
+                    Ok((s, _)) => s,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                        continue;
+                    }
+                    Err(_) => break,
+                };
+                let _ = stream.set_nonblocking(false);
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut raw = Vec::with_capacity(2048);
+                let mut buf = [0u8; 4096];
+                let mut header_end: Option<usize> = None;
+                let mut content_len: usize = 0;
+                loop {
+                    match stream.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            raw.extend_from_slice(&buf[..n]);
+                            if header_end.is_none()
+                                && let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n")
+                            {
+                                let end = pos + 4;
+                                header_end = Some(end);
+                                let headers = String::from_utf8_lossy(&raw[..end]);
+                                for line in headers.lines() {
+                                    if let Some((k, v)) = line.split_once(':')
+                                        && k.trim().eq_ignore_ascii_case("content-length")
+                                    {
+                                        content_len = v.trim().parse::<usize>().unwrap_or(0);
+                                    }
+                                }
+                            }
+                            if let Some(end) = header_end
+                                && raw.len() >= end + content_len
+                            {
+                                break;
+                            }
+                        }
+                        Err(e)
+                            if matches!(
+                                e.kind(),
+                                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                            ) =>
+                        {
+                            break;
+                        }
+                        Err(_) => break,
+                    }
+                }
+                let req = String::from_utf8_lossy(&raw);
                 let first_line = req.lines().next().unwrap_or("");
                 let is_ios_producer = req.contains("X-YouTube-Client-Name: 92")
                     || req.contains("x-youtube-client-name: 92");
@@ -1363,6 +1414,8 @@ mod tests {
                     body.len()
                 );
                 let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+                let _ = stream.shutdown(std::net::Shutdown::Write);
             }
         });
 
@@ -1370,8 +1423,10 @@ mod tests {
             .with_base_url(base)
             .with_verification_mode(RangeVerificationMode::VerifyMidStream);
         let vid = VideoId::try_new("4X7DhyFcCEM").expect("vid");
-        let resolved = player.resolve_player(&vid).expect("fallback resolution");
+        let resolved = player.resolve_player(&vid);
+        done.store(true, Ordering::Release);
         server.join().expect("server");
+        let resolved = resolved.expect("fallback resolution");
 
         assert_eq!(resolved.client_kind, DirectClientKind::IosProducer);
         assert_eq!(
