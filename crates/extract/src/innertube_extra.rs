@@ -175,7 +175,7 @@ pub fn interleave_explore_videos(
         }
     }
     if popular {
-        merged.sort_by(|a, b| b.view_count.unwrap_or(0).cmp(&a.view_count.unwrap_or(0)));
+        merged.sort_by_key(|a| std::cmp::Reverse(a.view_count.unwrap_or(0)));
     }
     merged.truncate(72);
     merged
