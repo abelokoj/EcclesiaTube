@@ -6607,37 +6607,49 @@ enum ControlToggleId {
     LoopVideo,
     StopPlayback,
     VolumeBooster,
+    FocusMode,
     CinemaMode,
-    TheaterMode,
     PopoutPip,
     SpeedDecrease,
     SpeedIndicator,
     SpeedIncrease,
     VideoFilters,
     FlipHorizontal,
-    RotateVideo,
+    FlipVertical,
     Screenshot,
     Shortcuts,
+    StatsOverlay,
     Settings,
+    TheaterMode,
+    RotateVideo,
+    AbLoop,
+    SponsorBlock,
+    ExternalPlayer,
 }
 
 impl ControlToggleId {
-    const ALL: [Self; 15] = [
+    const ALL: [Self; 21] = [
         Self::LoopVideo,
         Self::StopPlayback,
         Self::VolumeBooster,
+        Self::FocusMode,
         Self::CinemaMode,
-        Self::TheaterMode,
         Self::PopoutPip,
         Self::SpeedDecrease,
         Self::SpeedIndicator,
         Self::SpeedIncrease,
         Self::VideoFilters,
         Self::FlipHorizontal,
-        Self::RotateVideo,
+        Self::FlipVertical,
         Self::Screenshot,
         Self::Shortcuts,
+        Self::StatsOverlay,
         Self::Settings,
+        Self::TheaterMode,
+        Self::RotateVideo,
+        Self::AbLoop,
+        Self::SponsorBlock,
+        Self::ExternalPlayer,
     ];
 
     const fn icon(self) -> IconId {
@@ -6645,18 +6657,24 @@ impl ControlToggleId {
             Self::LoopVideo => IconId::RepeatOne,
             Self::StopPlayback => IconId::StopSquare,
             Self::VolumeBooster => IconId::VolumeBoost,
+            Self::FocusMode => IconId::FocusScreen,
             Self::CinemaMode => IconId::CinemaDim,
-            Self::TheaterMode => IconId::Theater,
             Self::PopoutPip => IconId::PictureInPicture,
             Self::SpeedDecrease => IconId::SpeedDown,
             Self::SpeedIndicator => IconId::Speed,
             Self::SpeedIncrease => IconId::SpeedUp,
-            Self::VideoFilters => IconId::Sliders,
+            Self::VideoFilters => IconId::VideoFilters,
             Self::FlipHorizontal => IconId::FlipHorizontal,
-            Self::RotateVideo => IconId::RotateCw,
+            Self::FlipVertical => IconId::FlipVertical,
             Self::Screenshot => IconId::Screenshot,
             Self::Shortcuts => IconId::Keyboard,
+            Self::StatsOverlay => IconId::CodeBrackets,
             Self::Settings => IconId::Settings,
+            Self::TheaterMode => IconId::Theater,
+            Self::RotateVideo => IconId::RotateCw,
+            Self::AbLoop => IconId::Loop,
+            Self::SponsorBlock => IconId::Shield,
+            Self::ExternalPlayer => IconId::ExternalLink,
         }
     }
 
@@ -6665,18 +6683,24 @@ impl ControlToggleId {
             Self::LoopVideo => "controls.icon.loop_video",
             Self::StopPlayback => "controls.icon.stop_playback",
             Self::VolumeBooster => "controls.icon.volume_booster",
+            Self::FocusMode => "controls.icon.focus_mode",
             Self::CinemaMode => "controls.icon.cinema_mode",
-            Self::TheaterMode => "controls.icon.theater_mode",
             Self::PopoutPip => "controls.icon.popout_pip",
             Self::SpeedDecrease => "controls.icon.speed_decrease",
             Self::SpeedIndicator => "controls.icon.speed_indicator",
             Self::SpeedIncrease => "controls.icon.speed_increase",
             Self::VideoFilters => "controls.icon.video_filters",
             Self::FlipHorizontal => "controls.icon.flip_horizontal",
-            Self::RotateVideo => "controls.icon.rotate_video",
+            Self::FlipVertical => "controls.icon.flip_vertical",
             Self::Screenshot => "controls.icon.screenshot",
             Self::Shortcuts => "controls.icon.shortcuts",
+            Self::StatsOverlay => "controls.icon.stats_overlay",
             Self::Settings => "controls.icon.settings",
+            Self::TheaterMode => "controls.icon.theater_mode",
+            Self::RotateVideo => "controls.icon.rotate_video",
+            Self::AbLoop => "controls.icon.ab_loop",
+            Self::SponsorBlock => "controls.icon.sponsorblock",
+            Self::ExternalPlayer => "controls.icon.external_player",
         }
     }
 
@@ -6685,18 +6709,24 @@ impl ControlToggleId {
             Self::LoopVideo => c.loop_video,
             Self::StopPlayback => c.stop_playback,
             Self::VolumeBooster => c.volume_booster,
+            Self::FocusMode => c.focus_mode,
             Self::CinemaMode => c.cinema_mode,
-            Self::TheaterMode => c.theater_mode,
             Self::PopoutPip => c.popout_pip,
             Self::SpeedDecrease => c.speed_decrease,
             Self::SpeedIndicator => c.speed_indicator,
             Self::SpeedIncrease => c.speed_increase,
             Self::VideoFilters => c.video_filters,
             Self::FlipHorizontal => c.flip_horizontal,
-            Self::RotateVideo => c.rotate_video,
+            Self::FlipVertical => c.flip_vertical,
             Self::Screenshot => c.screenshot,
             Self::Shortcuts => c.shortcuts,
+            Self::StatsOverlay => c.stats_overlay,
             Self::Settings => c.settings,
+            Self::TheaterMode => c.theater_mode,
+            Self::RotateVideo => c.rotate_video,
+            Self::AbLoop => c.ab_loop,
+            Self::SponsorBlock => c.sponsorblock,
+            Self::ExternalPlayer => c.external_player,
         }
     }
 
@@ -6705,18 +6735,24 @@ impl ControlToggleId {
             Self::LoopVideo => c.loop_video = !c.loop_video,
             Self::StopPlayback => c.stop_playback = !c.stop_playback,
             Self::VolumeBooster => c.volume_booster = !c.volume_booster,
+            Self::FocusMode => c.focus_mode = !c.focus_mode,
             Self::CinemaMode => c.cinema_mode = !c.cinema_mode,
-            Self::TheaterMode => c.theater_mode = !c.theater_mode,
             Self::PopoutPip => c.popout_pip = !c.popout_pip,
             Self::SpeedDecrease => c.speed_decrease = !c.speed_decrease,
             Self::SpeedIndicator => c.speed_indicator = !c.speed_indicator,
             Self::SpeedIncrease => c.speed_increase = !c.speed_increase,
             Self::VideoFilters => c.video_filters = !c.video_filters,
             Self::FlipHorizontal => c.flip_horizontal = !c.flip_horizontal,
-            Self::RotateVideo => c.rotate_video = !c.rotate_video,
+            Self::FlipVertical => c.flip_vertical = !c.flip_vertical,
             Self::Screenshot => c.screenshot = !c.screenshot,
             Self::Shortcuts => c.shortcuts = !c.shortcuts,
+            Self::StatsOverlay => c.stats_overlay = !c.stats_overlay,
             Self::Settings => c.settings = !c.settings,
+            Self::TheaterMode => c.theater_mode = !c.theater_mode,
+            Self::RotateVideo => c.rotate_video = !c.rotate_video,
+            Self::AbLoop => c.ab_loop = !c.ab_loop,
+            Self::SponsorBlock => c.sponsorblock = !c.sponsorblock,
+            Self::ExternalPlayer => c.external_player = !c.external_player,
         }
     }
 }
@@ -6760,7 +6796,7 @@ fn render_controls_customization_card(store: AppStore) -> impl IntoElement {
                             move || {
                                 store.update_settings(|s| {
                                     s.player.enhancements.visible_controls =
-                                        EnhancementBarControls::default();
+                                        EnhancementBarControls::all_enabled();
                                 });
                             },
                         ))
@@ -6780,7 +6816,7 @@ fn render_controls_customization_card(store: AppStore) -> impl IntoElement {
                         )),
                 ),
         )
-        // 15 Checkbox + Monochrome Icon + Hover Tooltip tiles
+        // Checkbox + Monochrome Icon + Hover Tooltip tiles matching the reference Controls matrix
         .child(
             view()
                 .flex_row()

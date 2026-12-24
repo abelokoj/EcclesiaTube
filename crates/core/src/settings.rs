@@ -409,12 +409,14 @@ impl VideoRotation {
     }
 }
 
-/// Geometric video stage transformations (horizontal mirror and 90-degree rotation).
+/// Geometric video stage transformations (horizontal/vertical mirror and 90-degree rotation).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VideoTransformSettings {
     /// Horizontally mirror the video frame (`scaleX(-1)` / `hflip`).
     pub flip_horizontal: bool,
+    /// Vertically mirror the video frame (`scaleY(-1)` / `vflip`).
+    pub flip_vertical: bool,
     /// Clockwise 90-degree rotation angle.
     pub rotation: VideoRotation,
 }
@@ -633,12 +635,14 @@ pub enum ControlBarPlacement {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EnhancementBarControls {
-    /// Show the whole-video / A-B loop toggle button.
+    /// Show the whole-video loop toggle button.
     pub loop_video: bool,
     /// Show the stop playback button.
     pub stop_playback: bool,
     /// Show the audio volume booster popover button.
     pub volume_booster: bool,
+    /// Show the distraction-free focus mode toggle button.
+    pub focus_mode: bool,
     /// Show the lights-out cinema dimming toggle button.
     pub cinema_mode: bool,
     /// Show the expanded theater viewing mode toggle button.
@@ -655,22 +659,35 @@ pub struct EnhancementBarControls {
     pub video_filters: bool,
     /// Show the horizontal mirror flip toggle button.
     pub flip_horizontal: bool,
+    /// Show the vertical mirror flip toggle button.
+    pub flip_vertical: bool,
     /// Show the 90-degree clockwise video rotation button.
     pub rotate_video: bool,
     /// Show the frame-accurate screenshot capture button.
     pub screenshot: bool,
     /// Show the keyboard shortcuts cheatsheet button.
     pub shortcuts: bool,
+    /// Show the Stats for Nerds diagnostic overlay toggle button.
+    pub stats_overlay: bool,
+    /// Show the precision A-B repeat loop popover button.
+    pub ab_loop: bool,
+    /// Show the SponsorBlock submit/vote popover button.
+    pub sponsorblock: bool,
+    /// Show the external desktop player launch button.
+    pub external_player: bool,
     /// Show the enhancement controls settings shortcut button.
     pub settings: bool,
 }
 
-impl Default for EnhancementBarControls {
-    fn default() -> Self {
+impl EnhancementBarControls {
+    /// Returns a preset with every individual enhancement control icon enabled.
+    #[must_use]
+    pub const fn all_enabled() -> Self {
         Self {
             loop_video: true,
             stop_playback: true,
             volume_booster: true,
+            focus_mode: true,
             cinema_mode: true,
             theater_mode: true,
             popout_pip: true,
@@ -679,9 +696,42 @@ impl Default for EnhancementBarControls {
             speed_increase: true,
             video_filters: true,
             flip_horizontal: true,
+            flip_vertical: true,
             rotate_video: true,
             screenshot: true,
             shortcuts: true,
+            stats_overlay: true,
+            ab_loop: true,
+            sponsorblock: true,
+            external_player: true,
+            settings: true,
+        }
+    }
+}
+
+impl Default for EnhancementBarControls {
+    fn default() -> Self {
+        Self {
+            loop_video: true,
+            stop_playback: false,
+            volume_booster: true,
+            focus_mode: true,
+            cinema_mode: true,
+            theater_mode: false,
+            popout_pip: true,
+            speed_decrease: true,
+            speed_indicator: true,
+            speed_increase: true,
+            video_filters: true,
+            flip_horizontal: false,
+            flip_vertical: false,
+            rotate_video: false,
+            screenshot: true,
+            shortcuts: false,
+            stats_overlay: false,
+            ab_loop: false,
+            sponsorblock: false,
+            external_player: false,
             settings: true,
         }
     }
@@ -2196,6 +2246,7 @@ mod tests {
         settings.player.enhancements.filters = VideoFilterPreset::CinemaContrast.to_settings();
         settings.player.enhancements.transform = VideoTransformSettings {
             flip_horizontal: true,
+            flip_vertical: true,
             rotation: VideoRotation::Deg90,
         };
         settings.player.enhancements.audio.boost_enabled = true;
@@ -2316,9 +2367,10 @@ mod tests {
                     control_bar_placement: ControlBarPlacement::InsidePlayer,
                     center_control_bar_expanded: false,
                     visible_controls: EnhancementBarControls {
-                        stop_playback: false,
-                        flip_horizontal: false,
-                        shortcuts: false,
+                        stop_playback: true,
+                        flip_horizontal: true,
+                        shortcuts: true,
+                        cinema_mode: false,
                         ..EnhancementBarControls::default()
                     },
                     ..PlayerEnhancementSettings::default()
@@ -2332,9 +2384,10 @@ mod tests {
         assert!(toml_text.contains("ui_layout_style = \"classic-desktop\""));
         assert!(toml_text.contains("control_bar_placement = \"inside-player\""));
         assert!(toml_text.contains("center_control_bar_expanded = false"));
-        assert!(toml_text.contains("stop_playback = false"));
-        assert!(toml_text.contains("flip_horizontal = false"));
-        assert!(toml_text.contains("shortcuts = false"));
+        assert!(toml_text.contains("stop_playback = true"));
+        assert!(toml_text.contains("flip_horizontal = true"));
+        assert!(toml_text.contains("shortcuts = true"));
+        assert!(toml_text.contains("cinema_mode = false"));
         assert!(
             !toml_text.contains("loop_video"),
             "unchanged visible_controls defaults must be omitted: {toml_text}"

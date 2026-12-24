@@ -149,6 +149,27 @@ pub(crate) fn fps_preference_rank(fps: u32, disable_high_framerate: bool) -> (bo
     }
 }
 
+/// Under `VideoCodecPreference::Auto` at 1440p/4K (`height >= 1440`), prefers universally
+/// hardware-accelerated 8-bit VP9 over heavier 10-bit HDR or software-decoded AV1 streams so
+/// 4K playback starts rapidly and stays tightly A/V-synced across all GPUs.
+fn auto_high_res_decode_rank(
+    stream: &VideoStream,
+    preferred_codec: VideoCodecPreference,
+) -> (bool, u8) {
+    if preferred_codec != VideoCodecPreference::Auto || stream.height < 1440 {
+        return (true, 0);
+    }
+    let lower = stream.mime_type.to_ascii_lowercase();
+    let codec_tier = if lower.contains("vp9") || lower.contains("vp09") {
+        2
+    } else if lower.contains("avc1") || lower.contains("h264") {
+        1
+    } else {
+        0
+    };
+    (!stream.is_hdr, codec_tier)
+}
+
 /// Selects the best matching [`VideoStream`] honoring resolution `quality`, `preferred_codec`,
 /// and `disable_high_framerate` (preferring `<= 30 fps` streams when enabled).
 #[must_use]
@@ -166,7 +187,16 @@ pub fn select_best_video_stream(
     let best_under_cap = streams.iter().filter(|s| s.height <= cap).max_by_key(|s| {
         let (fps_ok, fps_score) = fps_preference_rank(s.fps, disable_high_framerate);
         let codec_ok = codec_matches_preference(&s.mime_type, preferred_codec);
-        (fps_ok, codec_ok, s.height, fps_score, s.bitrate_bps)
+        let (sdr_ok, auto_tier) = auto_high_res_decode_rank(s, preferred_codec);
+        (
+            fps_ok,
+            codec_ok,
+            s.height,
+            sdr_ok,
+            auto_tier,
+            fps_score,
+            s.bitrate_bps,
+        )
     });
 
     if best_under_cap.is_some() {
@@ -174,14 +204,17 @@ pub fn select_best_video_stream(
     }
 
     // All available streams exceed the requested cap: pick the closest smallest stream,
-    // breaking ties by framerate cap, preferred codec, and bitrate.
+    // breaking ties by framerate cap, preferred codec, hardware-friendly decode tier, and bitrate.
     streams.iter().min_by_key(|s| {
         let (fps_ok, _) = fps_preference_rank(s.fps, disable_high_framerate);
         let codec_ok = codec_matches_preference(&s.mime_type, preferred_codec);
+        let (sdr_ok, auto_tier) = auto_high_res_decode_rank(s, preferred_codec);
         (
             s.height,
             !fps_ok,
             !codec_ok,
+            !sdr_ok,
+            std::cmp::Reverse(auto_tier),
             std::cmp::Reverse(s.bitrate_bps),
         )
     })
@@ -748,5 +781,50 @@ mod tests {
         // Explicit foreign preference still works when requested.
         let fr = select_audio_stream(&streams, Some("fr-CA")).expect("select fr");
         assert_eq!(fr.url, "https://media.invalid/fr-dub.m4a");
+    }
+
+    #[test]
+    fn auto_4k_prefers_hw_friendly_sdr_vp9_while_explicit_av1_honors_av1() {
+        let streams = vec![
+            VideoStream {
+                url: "https://media.invalid/2160p60-av1-hdr.mp4".to_owned(),
+                mime_type: "video/mp4; codecs=\"av01.0.12M.10\"".to_owned(),
+                height: 2160,
+                fps: 60,
+                bitrate_bps: 32_000_000,
+                is_hdr: true,
+                has_audio: false,
+            },
+            VideoStream {
+                url: "https://media.invalid/2160p60-vp9-sdr.webm".to_owned(),
+                mime_type: "video/webm; codecs=\"vp09.00.51.08\"".to_owned(),
+                height: 2160,
+                fps: 60,
+                bitrate_bps: 24_000_000,
+                is_hdr: false,
+                has_audio: false,
+            },
+        ];
+
+        let auto_pick = select_best_video_stream(
+            &streams,
+            MediaQuality::P2160,
+            VideoCodecPreference::Auto,
+            false,
+        )
+        .expect("auto 4k pick");
+        assert_eq!(auto_pick.url, "https://media.invalid/2160p60-vp9-sdr.webm");
+
+        let explicit_av1 = select_best_video_stream(
+            &streams,
+            MediaQuality::P2160,
+            VideoCodecPreference::Av1,
+            false,
+        )
+        .expect("explicit av1 4k pick");
+        assert_eq!(
+            explicit_av1.url,
+            "https://media.invalid/2160p60-av1-hdr.mp4"
+        );
     }
 }

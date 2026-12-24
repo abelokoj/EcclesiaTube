@@ -776,17 +776,23 @@ impl MpvRenderSession {
 
         let optional_opts: &[(&str, &str)] = &[
             ("hwdec", "auto-copy"),
+            ("hwdec-codecs", "all"),
             ("sws-scaler", "bilinear"),
             ("vd-lavc-threads", "0"),
-            ("hr-seek", "no"),
+            ("vd-lavc-framedrop", "nonref"),
+            ("framedrop", "vo"),
+            ("video-sync", "audio"),
+            ("initial-audio-sync", "yes"),
+            ("hr-seek", "yes"),
+            ("hr-seek-framedrop", "yes"),
             ("demuxer-seekable-cache", "yes"),
             ("cache", "yes"),
             ("cache-secs", "120"),
-            ("cache-pause-initial", "no"),
-            ("cache-pause-wait", "0.25"),
+            ("cache-pause-initial", "yes"),
+            ("cache-pause-wait", "0.35"),
             ("demuxer-readahead-secs", "30"),
-            ("demuxer-max-bytes", "96MiB"),
-            ("demuxer-max-back-bytes", "32MiB"),
+            ("demuxer-max-bytes", "160MiB"),
+            ("demuxer-max-back-bytes", "48MiB"),
             ("audio-stream-silence", "yes"),
             (
                 "demuxer-lavf-o",
@@ -2058,22 +2064,26 @@ impl MpvRenderEngine {
                     .video
                     .map(|v| v.mime_type.clone())
                     .or_else(|| selected.audio.map(|a| a.mime_type.clone()));
-                proxy.register_stream(
+                let local = proxy.register_stream(
                     selected.primary_url.to_owned(),
                     manifest.stream_user_agent.clone(),
                     mime,
-                )
+                );
+                proxy.prewarm_stream_header(&local);
+                local
             } else {
                 selected.primary_url.to_owned()
             };
 
             let audio = selected.separate_audio_url.map(|url| {
                 if is_http_url(url) {
-                    proxy.register_stream(
+                    let local = proxy.register_stream(
                         url.to_owned(),
                         manifest.stream_user_agent.clone(),
                         selected.audio.map(|a| a.mime_type.clone()),
-                    )
+                    );
+                    proxy.prewarm_stream_header(&local);
+                    local
                 } else {
                     url.to_owned()
                 }

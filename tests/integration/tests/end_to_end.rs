@@ -728,6 +728,7 @@ fn player_enhancement_suite_stream_proxy_codec_selection_and_transcript_work_end
             filters: VideoFilterPreset::WarmNight.to_settings(),
             transform: VideoTransformSettings {
                 flip_horizontal: true,
+                flip_vertical: false,
                 rotation: VideoRotation::Deg90,
             },
             audio: AudioEnhancementSettings {

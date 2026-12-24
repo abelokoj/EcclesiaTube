@@ -4533,6 +4533,19 @@ impl AppStore {
         });
     }
 
+    /// Toggles vertical video mirroring (`vflip`).
+    pub(crate) fn flip_video_vertical(&self) {
+        let next = !self
+            .settings
+            .with_untracked(|s| s.player.enhancements.transform.flip_vertical);
+        self.update_settings(|s| s.player.enhancements.transform.flip_vertical = next);
+        self.show_osd(if next {
+            "Flipped Vertically"
+        } else {
+            "Vertical Flip Off"
+        });
+    }
+
     /// Rotates video clockwise by 90 degrees (`0 -> 90 -> 180 -> 270 -> 0`, `Alt+R`).
     pub(crate) fn rotate_video_90(&self) {
         let next = self
@@ -4547,6 +4560,7 @@ impl AppStore {
         self.update_settings(|s| {
             s.player.enhancements.transform = VideoTransformSettings {
                 flip_horizontal: false,
+                flip_vertical: false,
                 rotation: VideoRotation::Deg0,
             };
         });

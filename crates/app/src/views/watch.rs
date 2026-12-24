@@ -75,6 +75,9 @@ struct WatchUiState {
     in_video_tab: Signal<ModernInVideoTab>,
     queue_card_expanded: Signal<bool>,
     related_filter: Signal<RelatedFilter>,
+    watch_viewport_h: Signal<f32>,
+    measured_stage_w: Signal<f32>,
+    measured_stage_h: Signal<f32>,
 }
 
 /// Memoized subset of [`ecclesia_tube_core::AppSettings`] affecting Watch metadata and comments,
@@ -146,6 +149,9 @@ pub(crate) fn watch_view(store: AppStore) -> impl IntoElement {
         in_video_tab: signal(ModernInVideoTab::Chapters),
         queue_card_expanded: signal(false),
         related_filter: signal(RelatedFilter::All),
+        watch_viewport_h: signal(800.0),
+        measured_stage_w: signal(1280.0),
+        measured_stage_h: signal(468.0),
     };
     let meta_prefs = computed(move || {
         store.settings.with(|s| WatchMetaPrefs {
@@ -207,19 +213,13 @@ pub(crate) fn watch_view(store: AppStore) -> impl IntoElement {
                         .color("video-stage")
                         .unwrap_or_else(|| AdaptiveColor::from(black()))
                 })
-                .child(render_player_stage(store, None, ui_state, modern_now, true))
+                .child(render_player_stage(
+                    store, true, false, ui_state, modern_now, true,
+                ))
                 .into_element();
         }
 
         let wide_now = is_wide_stage.get();
-        let stage_height_px = if wide_now {
-            if modern_now { 560.0 } else { 520.0 }
-        } else if modern_now {
-            468.0
-        } else {
-            440.0
-        };
-        let scroll_threshold = stage_height_px + 24.0;
         let scroll_ref = store.watch_scroll_ref;
 
         let playability_slot = move || {
@@ -324,7 +324,8 @@ pub(crate) fn watch_view(store: AppStore) -> impl IntoElement {
                 .flex_1()
                 .element_ref(&scroll_ref)
                 .on_scroll(move |ev: &ScrollEvent| {
-                    let past = ev.offset.y.0 > scroll_threshold;
+                    let threshold = ui_state.measured_stage_h.get_untracked().max(240.0) + 24.0;
+                    let past = ev.offset.y.0 > threshold;
                     if store.watch_scrolled_past_stage.get_untracked() != past {
                         store.watch_scrolled_past_stage.set(past);
                     }
@@ -335,11 +336,7 @@ pub(crate) fn watch_view(store: AppStore) -> impl IntoElement {
                         .gap_3()
                         .child(view().px(px(20.0)).pt_2().child(playability_slot()))
                         .child(render_player_stage(
-                            store,
-                            Some(stage_height_px),
-                            ui_state,
-                            true,
-                            true,
+                            store, false, true, ui_state, true, true,
                         ))
                         .child(
                             view()
@@ -370,22 +367,20 @@ pub(crate) fn watch_view(store: AppStore) -> impl IntoElement {
                 .flex_1()
                 .element_ref(&scroll_ref)
                 .on_scroll(move |ev: &ScrollEvent| {
-                    let past = ev.offset.y.0 > scroll_threshold;
+                    let threshold = ui_state.measured_stage_h.get_untracked().max(240.0) + 24.0;
+                    let past = ev.offset.y.0 > threshold;
                     if store.watch_scrolled_past_stage.get_untracked() != past {
                         store.watch_scrolled_past_stage.set(past);
                     }
                 })
                 .child(
                     view()
+                        .w_full()
                         .p_4()
                         .gap_3()
                         .child(playability_slot())
                         .child(render_player_stage(
-                            store,
-                            Some(stage_height_px),
-                            ui_state,
-                            false,
-                            false,
+                            store, false, true, ui_state, false, false,
                         ))
                         .child(controls_bar_slot())
                         .child(render_enhancement_popover(store, ui_state))
@@ -416,22 +411,21 @@ pub(crate) fn watch_view(store: AppStore) -> impl IntoElement {
                         .min_w(px(0.0))
                         .element_ref(&scroll_ref)
                         .on_scroll(move |ev: &ScrollEvent| {
-                            let past = ev.offset.y.0 > scroll_threshold;
+                            let threshold =
+                                ui_state.measured_stage_h.get_untracked().max(240.0) + 24.0;
+                            let past = ev.offset.y.0 > threshold;
                             if store.watch_scrolled_past_stage.get_untracked() != past {
                                 store.watch_scrolled_past_stage.set(past);
                             }
                         })
                         .child(
                             view()
+                                .w_full()
                                 .p_4()
                                 .gap_3()
                                 .child(playability_slot())
                                 .child(render_player_stage(
-                                    store,
-                                    Some(stage_height_px),
-                                    ui_state,
-                                    modern_now,
-                                    false,
+                                    store, false, false, ui_state, modern_now, false,
                                 ))
                                 .child(controls_bar_slot())
                                 .child(render_enhancement_popover(store, ui_state))
@@ -447,6 +441,15 @@ pub(crate) fn watch_view(store: AppStore) -> impl IntoElement {
             .w_full()
             .h_full()
             .relative()
+            .on_layout(move |bounds: &Bounds<Points>| {
+                let h = bounds.size.height.0;
+                if h.is_finite()
+                    && h > 100.0
+                    && (ui_state.watch_viewport_h.get_untracked() - h).abs() > 1.0
+                {
+                    ui_state.watch_viewport_h.set(h);
+                }
+            })
             .bg(move || {
                 let (on, hex, opacity) = store.settings.with(|s| {
                     (
@@ -757,14 +760,13 @@ fn render_cinema_dim_scrim(store: AppStore) -> impl IntoElement {
 
 fn render_player_stage(
     store: AppStore,
-    stage_height_px: Option<f32>,
+    is_fullscreen_stage: bool,
+    wide_stage: bool,
     ui_state: WatchUiState,
     is_modern: bool,
     edge_to_edge_theater: bool,
 ) -> View {
     let palette_fn = move || store.current_palette();
-    let is_fullscreen_stage = stage_height_px.is_none();
-    let fallback_h = stage_height_px.unwrap_or(720.0);
     let engine_memo = computed(move || store.playback.with(|p| p.engine));
     let is_playing_memo = computed(move || {
         store
@@ -774,14 +776,30 @@ fn render_player_stage(
     let show_native_surface = computed(move || {
         store.libmpv_available.get() && !matches!(engine_memo.get(), PlayerEngineKind::External)
     });
+    let stage_aspect_memo = computed(move || {
+        store.native_telemetry.with(|t| match (t.width, t.height) {
+            (Some(w), Some(h)) if w > 0 && h > 0 => {
+                (w as f32 / h as f32).clamp(4.0 / 3.0, 21.0 / 9.0)
+            }
+            _ => 16.0 / 9.0,
+        })
+    });
 
-    let base_stage = if let Some(h) = stage_height_px {
+    let base_stage = if !is_fullscreen_stage {
+        let responsive_box = view()
+            .w_full()
+            .flex_shrink_0()
+            .aspect_ratio(move || stage_aspect_memo.get())
+            .min_h(px(240.0))
+            .max_h(move || {
+                let vh = ui_state.watch_viewport_h.get().max(480.0);
+                let factor = if wide_stage { 0.85 } else { 0.82 };
+                Length::from(px((vh * factor).max(320.0)))
+            });
         if is_modern && edge_to_edge_theater {
-            view().w_full().h(px(h))
+            responsive_box
         } else if is_modern {
-            view()
-                .w_full()
-                .h(px(h))
+            responsive_box
                 .rounded_xl()
                 .border_1()
                 .border_color(move || {
@@ -795,9 +813,7 @@ fn render_player_stage(
                     }
                 })
         } else {
-            view()
-                .w_full()
-                .h(px(h))
+            responsive_box
                 .rounded_xl()
                 .border_1()
                 .border_color(move || {
@@ -818,14 +834,32 @@ fn render_player_stage(
     base_stage
         .overflow_hidden()
         .relative()
+        .on_layout(move |bounds: &Bounds<Points>| {
+            let w = bounds.size.width.0;
+            let h = bounds.size.height.0;
+            if w.is_finite()
+                && w > 50.0
+                && (ui_state.measured_stage_w.get_untracked() - w).abs() > 1.0
+            {
+                ui_state.measured_stage_w.set(w);
+            }
+            if h.is_finite()
+                && h > 50.0
+                && (ui_state.measured_stage_h.get_untracked() - h).abs() > 1.0
+            {
+                ui_state.measured_stage_h.set(h);
+            }
+        })
         // Pure black video canvas stage per DESIGN.md & PROTOTYPES.md
         .bg(move || {
             theme()
                 .color("video-stage")
                 .unwrap_or_else(|| AdaptiveColor::from(black()))
         })
-        // Live pure-native Direct2D libmpv surface (memo-isolated so 200ms ticks & slider drags NEVER remount!)
-        .child(dynamic(move || {
+        // Live pure-native Direct2D libmpv surface (absolutely positioned inset-0 so container
+        // aspect-ratio sizing is never distorted by child flow layout, and memo-isolated so
+        // 200ms ticks & slider drags NEVER remount!).
+        .child(view().absolute().inset_0().child(dynamic(move || {
             if show_native_surface.get() {
                 return view()
                     .flex_1()
@@ -1121,7 +1155,7 @@ fn render_player_stage(
                         }),
                 )
                 .into_element()
-        }))
+        })))
         // Fullscreen-only Playability banner overlay at top of stage
         .child(is_fullscreen_stage.then(move || {
             dynamic(move || {
@@ -1596,8 +1630,8 @@ fn render_player_stage(
                                     )
                                 });
                             let surface = SurfaceMetrics::from_logical_dips(
-                                1280.0,
-                                fallback_h,
+                                ui_state.measured_stage_w.get_untracked().max(320.0),
+                                ui_state.measured_stage_h.get_untracked().max(240.0),
                                 pixel_ratio(),
                             );
                             let res_label = match (tel.width, tel.height) {
@@ -2625,7 +2659,7 @@ fn render_enhancement_bar(store: AppStore) -> impl IntoElement {
                     move || toggle_popover(store, EnhancementPopover::AudioBoost),
                 ))
                 .child(ui_icon_tooltip_button(
-                    IconId::Sliders,
+                    IconId::VideoFilters,
                     move || {
                         let (on, preset) = store.settings.with(|s| {
                             (
@@ -7342,6 +7376,22 @@ fn render_custom_controls_cluster(
             move || toggle_popover(store, EnhancementPopover::AudioBoost),
         ));
     }
+    if controls.focus_mode {
+        row = row.child(ui_borderless_icon_tooltip_button(
+            IconId::FocusScreen,
+            move || {
+                if store.focus_mode.get() {
+                    SharedString::from("Focus Mode (On)")
+                } else {
+                    SharedString::from("Distraction-Free Focus Mode")
+                }
+            },
+            move || store.focus_mode.get(),
+            on_dark_surface,
+            palette_fn,
+            move || store.toggle_focus_mode(),
+        ));
+    }
     if controls.cinema_mode {
         row = row.child(ui_borderless_icon_tooltip_button(
             IconId::CinemaDim,
@@ -7438,7 +7488,7 @@ fn render_custom_controls_cluster(
     }
     if controls.video_filters {
         row = row.child(ui_borderless_icon_tooltip_button(
-            IconId::Sliders,
+            IconId::VideoFilters,
             move || {
                 let (on, preset) = store.settings.with(|s| {
                     (
@@ -7477,6 +7527,20 @@ fn render_custom_controls_cluster(
             move || store.flip_video_horizontal(),
         ));
     }
+    if controls.flip_vertical {
+        row = row.child(ui_borderless_icon_tooltip_button(
+            IconId::FlipVertical,
+            "Flip Vertical",
+            move || {
+                store
+                    .settings
+                    .with(|s| s.player.enhancements.transform.flip_vertical)
+            },
+            on_dark_surface,
+            palette_fn,
+            move || store.flip_video_vertical(),
+        ));
+    }
     if controls.rotate_video {
         row = row.child(ui_borderless_icon_tooltip_button(
             IconId::RotateCw,
@@ -7510,45 +7574,6 @@ fn render_custom_controls_cluster(
             move || store.capture_screenshot(),
         ));
     }
-    if !on_dark_surface {
-        row = row
-            .child(ui_borderless_icon_tooltip_button(
-                IconId::Loop,
-                "A-B Loop",
-                move || {
-                    store.playback.with(|p| p.ab_loop.is_some())
-                        || store.active_enhancement_popover.get()
-                            == EnhancementPopover::AbLoopControls
-                },
-                false,
-                palette_fn,
-                move || toggle_popover(store, EnhancementPopover::AbLoopControls),
-            ))
-            .child(ui_borderless_icon_tooltip_button(
-                IconId::Shield,
-                "SponsorBlock",
-                move || store.active_enhancement_popover.get() == EnhancementPopover::SponsorSubmit,
-                false,
-                palette_fn,
-                move || toggle_popover(store, EnhancementPopover::SponsorSubmit),
-            ))
-            .child(ui_borderless_icon_tooltip_button(
-                IconId::ExternalLink,
-                move || {
-                    SharedString::from(format!(
-                        "Open in External Player ({})",
-                        preset_display_name(ext_preset())
-                    ))
-                },
-                || false,
-                false,
-                palette_fn,
-                move || {
-                    let preset = store.settings.with_untracked(|s| s.player.external_player);
-                    store.launch_active_in_external_player(preset);
-                },
-            ));
-    }
     if controls.shortcuts {
         row = row.child(ui_borderless_icon_tooltip_button(
             IconId::Keyboard,
@@ -7557,6 +7582,57 @@ fn render_custom_controls_cluster(
             on_dark_surface,
             palette_fn,
             move || store.shortcuts_modal_open.update(|v| *v = !*v),
+        ));
+    }
+    if controls.stats_overlay {
+        row = row.child(ui_borderless_icon_tooltip_button(
+            IconId::CodeBrackets,
+            "Stats for Nerds",
+            move || store.stats_for_nerds.get(),
+            on_dark_surface,
+            palette_fn,
+            move || store.toggle_stats_for_nerds(),
+        ));
+    }
+    if controls.ab_loop && !on_dark_surface {
+        row = row.child(ui_borderless_icon_tooltip_button(
+            IconId::Loop,
+            "A-B Loop",
+            move || {
+                store.playback.with(|p| p.ab_loop.is_some())
+                    || store.active_enhancement_popover.get() == EnhancementPopover::AbLoopControls
+            },
+            false,
+            palette_fn,
+            move || toggle_popover(store, EnhancementPopover::AbLoopControls),
+        ));
+    }
+    if controls.sponsorblock && !on_dark_surface {
+        row = row.child(ui_borderless_icon_tooltip_button(
+            IconId::Shield,
+            "SponsorBlock",
+            move || store.active_enhancement_popover.get() == EnhancementPopover::SponsorSubmit,
+            false,
+            palette_fn,
+            move || toggle_popover(store, EnhancementPopover::SponsorSubmit),
+        ));
+    }
+    if controls.external_player && !on_dark_surface {
+        row = row.child(ui_borderless_icon_tooltip_button(
+            IconId::ExternalLink,
+            move || {
+                SharedString::from(format!(
+                    "Open in External Player ({})",
+                    preset_display_name(ext_preset())
+                ))
+            },
+            || false,
+            false,
+            palette_fn,
+            move || {
+                let preset = store.settings.with_untracked(|s| s.player.external_player);
+                store.launch_active_in_external_player(preset);
+            },
         ));
     }
     if controls.settings {

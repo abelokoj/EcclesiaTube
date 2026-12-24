@@ -317,6 +317,9 @@ pub fn build_mpv_video_filter_chain(
     if transform.flip_horizontal {
         parts.push("hflip".to_owned());
     }
+    if transform.flip_vertical {
+        parts.push("vflip".to_owned());
+    }
     if filters.enabled {
         let blur = if filters.blur_px.is_finite() {
             filters.blur_px.clamp(0.0, 10.0)
@@ -1596,10 +1599,12 @@ mod tests {
         };
         let transform = VideoTransformSettings {
             flip_horizontal: true,
+            flip_vertical: true,
             rotation: VideoRotation::Deg90,
         };
         let vf = build_mpv_video_filter_chain(&filters, &transform);
         assert!(vf.contains("hflip"));
+        assert!(vf.contains("vflip"));
         assert!(vf.contains("gblur=sigma=2.50"));
         assert!(vf.contains("hue=s=0.500"));
         assert!(vf.contains("colorchannelmixer="));

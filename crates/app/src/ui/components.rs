@@ -491,8 +491,8 @@ pub fn ui_borderless_icon_tooltip_button(
                         }),
                 ),
         )
-        .w(px(32.0))
-        .h(px(32.0))
+        .w(px(30.0))
+        .h(px(28.0))
         .items_center()
         .justify_center()
         .rounded_md()
@@ -544,7 +544,7 @@ pub fn ui_borderless_icon_tooltip_button(
             palette_fn,
             active_token,
             inactive_token,
-            17.0,
+            19.0,
         ))
 }
 

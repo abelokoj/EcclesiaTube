@@ -23,23 +23,31 @@ use std::time::Duration;
 
 use crate::PlayerCoordinatorError;
 
-/// Bounded upstream range chunk size for steady sequential video reads (1 MiB).
-pub const DEFAULT_PROXY_CHUNK_BYTES: u64 = 1024 * 1024;
+/// Bounded upstream range chunk size for steady sequential video reads (2 MiB).
+pub const DEFAULT_PROXY_CHUNK_BYTES: u64 = 2 * 1024 * 1024;
+
+/// High-bitrate steady range chunk size (4 MiB) used automatically for large 4K/HDR streams
+/// (`clen >= 64 MiB`), with automatic step-down on HTTP 403.
+pub const HIGH_BITRATE_VIDEO_CHUNK_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Minimum stream content length (`64 MiB`) that activates [`HIGH_BITRATE_VIDEO_CHUNK_BYTES`].
+const HIGH_BITRATE_STREAM_MIN_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Bounded upstream range chunk size for audio streams (256 KiB; iOS audio CDN rejects > 512 KiB).
 pub const DEFAULT_AUDIO_PROXY_CHUNK_BYTES: u64 = 256 * 1024;
 
-/// Fast initial burst chunk size on any new connection or seek miss (256 KiB) for minimal TTFB.
-pub const INITIAL_BURST_CHUNK_BYTES: u64 = 256 * 1024;
+/// Fast initial burst chunk size on any new connection or seek miss (512 KiB for video, capped by
+/// stream chunk size so audio stays 256 KiB) for minimal TTFB and single-RTT 4K header delivery.
+pub const INITIAL_BURST_CHUNK_BYTES: u64 = 512 * 1024;
 
-/// Maximum per-stream pinned initial header length (`0..256 KiB` MP4 `moov`/`sidx` atoms).
-pub const PINNED_HEADER_MAX_BYTES: usize = 256 * 1024;
+/// Maximum per-stream pinned initial header length (`0..512 KiB` MP4 `moov`/`sidx` atoms).
+pub const PINNED_HEADER_MAX_BYTES: usize = 512 * 1024;
 
-/// Maximum per-session bounded in-memory LRU chunk cache size (16 MiB).
-pub const SESSION_CACHE_MAX_BYTES: usize = 16 * 1024 * 1024;
+/// Maximum per-session bounded in-memory LRU chunk cache size (48 MiB for smooth 4K + audio).
+pub const SESSION_CACHE_MAX_BYTES: usize = 48 * 1024 * 1024;
 
 /// Maximum prefetched chunks held in flight per active TCP stream.
-const PREFETCH_QUEUE_CHUNKS: usize = 2;
+const PREFETCH_QUEUE_CHUNKS: usize = 4;
 
 /// Zero-buffer streaming pipe slice size (16 KiB) for instant byte-0 delivery & rapid seek cancel.
 const STREAM_IO_SLICE_BYTES: usize = 16 * 1024;
@@ -294,6 +302,10 @@ impl StreamProxy {
             || upstream_url.to_ascii_lowercase().contains("mime=audio");
         let stream_chunk_bytes = if is_audio {
             self.shared.chunk_bytes.min(DEFAULT_AUDIO_PROXY_CHUNK_BYTES)
+        } else if self.shared.chunk_bytes >= 1024 * 1024
+            && initial_len.is_some_and(|len| len >= HIGH_BITRATE_STREAM_MIN_BYTES)
+        {
+            self.shared.chunk_bytes.max(HIGH_BITRATE_VIDEO_CHUNK_BYTES)
         } else {
             self.shared.chunk_bytes
         };
@@ -316,6 +328,31 @@ impl StreamProxy {
         }
 
         format!("http://{}/stream/{token}", self.addr)
+    }
+
+    /// Spawns a non-blocking background fetch that pins the initial header chunk (`0..burst`) for
+    /// a registered loopback stream URL so `libmpv`'s `loadfile` reads container headers from RAM
+    /// in 0 ms (crucial for parallel 4K video + audio startup).
+    pub fn prewarm_stream_header(&self, local_url: &str) {
+        let Some((_, token)) = local_url.rsplit_once("/stream/") else {
+            return;
+        };
+        let token = token.split('?').next().unwrap_or(token);
+        let entry = self
+            .shared
+            .routes
+            .lock()
+            .ok()
+            .and_then(|routes| routes.get(token).cloned());
+        let Some(entry) = entry else {
+            return;
+        };
+        let shared = Arc::clone(&self.shared);
+        let _ = thread::Builder::new()
+            .name("ecclesiatube-proxy-prewarm".to_owned())
+            .spawn(move || {
+                prewarm_entry_header(&shared, &entry);
+            });
     }
 
     /// Stops accepting new connections, cancels active chunk streams, frees the chunk cache, and
@@ -508,6 +545,76 @@ fn store_cached_chunk(shared: &ProxyShared, entry: &RegisteredStream, start: u64
 
     if let Ok(mut cache) = shared.cache.lock() {
         cache.insert(entry.stream_id, start, shared_bytes);
+    }
+}
+
+fn prewarm_entry_header(shared: &ProxyShared, entry: &RegisteredStream) {
+    if is_cancelled(shared, entry) {
+        return;
+    }
+    let already_pinned = entry.pinned_header.lock().ok().is_some_and(|g| g.is_some());
+    if already_pinned {
+        return;
+    }
+
+    let burst = entry.chunk_bytes.min(INITIAL_BURST_CHUNK_BYTES);
+    let max_end = entry
+        .total_len
+        .lock()
+        .ok()
+        .and_then(|g| *g)
+        .filter(|&len| len > 0)
+        .map_or(burst.saturating_sub(1), |len| {
+            burst.min(len).saturating_sub(1)
+        });
+    let range_val = format!("bytes=0-{max_end}");
+
+    let mut req = shared
+        .agent
+        .get(&entry.upstream_url)
+        .header("Range", range_val.as_str())
+        .header("Accept", "*/*");
+    if let Some(ref ua) = entry.user_agent {
+        req = req.header("User-Agent", ua.as_str());
+    }
+    let Ok(mut resp) = req.call() else {
+        return;
+    };
+    let status = resp.status().as_u16();
+    if status != 206 && status != 200 {
+        return;
+    }
+    if status == 206
+        && let Some(total) = resp
+            .headers()
+            .get("content-range")
+            .and_then(|v| v.to_str().ok())
+            .and_then(parse_content_range_total)
+        && total > 0
+        && let Ok(mut g) = entry.total_len.lock()
+        && g.is_none()
+    {
+        *g = Some(total);
+    }
+
+    let expected = (max_end + 1) as usize;
+    let mut collected = Vec::with_capacity(expected.min(PINNED_HEADER_MAX_BYTES));
+    let mut buf = [0u8; STREAM_IO_SLICE_BYTES];
+    let mut reader = resp.body_mut().as_reader();
+    while collected.len() < expected {
+        if is_cancelled(shared, entry) {
+            return;
+        }
+        let want = (expected - collected.len()).min(buf.len());
+        match reader.read(&mut buf[..want]) {
+            Ok(0) => break,
+            Ok(n) => collected.extend_from_slice(&buf[..n]),
+            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    if !collected.is_empty() {
+        store_cached_chunk(shared, entry, 0, collected);
     }
 }
 
@@ -992,7 +1099,7 @@ fn prefetch_chunks_loop(
 
         let status = resp.status().as_u16();
         if status == 403 && active_chunk_bytes > DEFAULT_AUDIO_PROXY_CHUNK_BYTES {
-            active_chunk_bytes = DEFAULT_AUDIO_PROXY_CHUNK_BYTES;
+            active_chunk_bytes = (active_chunk_bytes / 2).max(DEFAULT_AUDIO_PROXY_CHUNK_BYTES);
             continue;
         }
         if status != 206 && status != 200 {
@@ -1109,7 +1216,7 @@ fn stream_chunks_direct(
 
         let status = resp.status().as_u16();
         if status == 403 && active_chunk_bytes > DEFAULT_AUDIO_PROXY_CHUNK_BYTES {
-            active_chunk_bytes = DEFAULT_AUDIO_PROXY_CHUNK_BYTES;
+            active_chunk_bytes = (active_chunk_bytes / 2).max(DEFAULT_AUDIO_PROXY_CHUNK_BYTES);
             continue;
         }
         if status != 206 && status != 200 {
@@ -1486,5 +1593,34 @@ mod tests {
         stop_origin.store(true, Ordering::Release);
         let _ = TcpStream::connect_timeout(&origin_addr, Duration::from_millis(200));
         let _ = origin_thread.join();
+    }
+
+    #[test]
+    fn scales_4k_high_bitrate_chunks_and_caps_audio_chunks() {
+        let proxy = StreamProxy::start(None).expect("start default proxy");
+        let video_4k_url = proxy.register_stream(
+            "http://127.0.0.1:9/videoplayback?clen=134217728&mime=video%2Fwebm".to_owned(),
+            None,
+            Some("video/webm; codecs=\"vp09.00.51.08\"".to_owned()),
+        );
+        let audio_url = proxy.register_stream(
+            "http://127.0.0.1:9/videoplayback?clen=8388608&mime=audio%2Fmp4".to_owned(),
+            None,
+            Some("audio/mp4; codecs=\"mp4a.40.2\"".to_owned()),
+        );
+
+        let v_token = video_4k_url.rsplit_once("/stream/").expect("video token").1;
+        let a_token = audio_url.rsplit_once("/stream/").expect("audio token").1;
+        let routes = proxy.shared.routes.lock().expect("routes lock");
+        assert_eq!(
+            routes.get(v_token).expect("video route").chunk_bytes,
+            HIGH_BITRATE_VIDEO_CHUNK_BYTES
+        );
+        assert_eq!(
+            routes.get(a_token).expect("audio route").chunk_bytes,
+            DEFAULT_AUDIO_PROXY_CHUNK_BYTES
+        );
+        drop(routes);
+        proxy.shutdown();
     }
 }
