@@ -214,6 +214,10 @@ fn candidate_executable_names(preset: ExternalPlayerPreset) -> Vec<String> {
 }
 
 fn well_known_install_paths(preset: ExternalPlayerPreset) -> Vec<PathBuf> {
+    #[cfg_attr(
+        not(any(target_os = "windows", target_os = "macos")),
+        allow(unused_mut)
+    )]
     let mut paths = Vec::new();
     #[cfg(target_os = "windows")]
     {

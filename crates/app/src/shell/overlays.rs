@@ -417,7 +417,7 @@ fn playlist_merge_modal(store: AppStore) -> impl IntoElement {
                                             .rounded_sm()
                                             .hover(|s| s.bg(move || theme().accent))
                                             .child(icon_svg(
-                                                IconId::Close,
+                                                IconId::CloseSmall,
                                                 palette_fn,
                                                 "muted-foreground",
                                                 16.0,

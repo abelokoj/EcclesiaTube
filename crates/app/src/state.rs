@@ -56,8 +56,8 @@ use ecclesia_tube_player::{
 use ecclesia_tube_player_win::InteractionCallback;
 use ecclesia_tube_player_win::VideoSurfaceInteraction;
 use ecclesia_tube_store::{
-    ALL_CHANNELS_PROFILE_ID, DuplicatePolicy, LOCAL_MEDIA_PROFILE_ID, ParentalLockPolicy,
-    ParentalLockStatus, ParentalVerificationOutcome, Store,
+    ALL_CHANNELS_PROFILE_ID, DuplicatePolicy, ParentalLockPolicy, ParentalLockStatus,
+    ParentalVerificationOutcome, Store,
 };
 use ecclesia_tube_sync::{SyncConfig, SyncCoordinator, SyncStatus};
 use nsh_core::desktop::WindowMode;
@@ -2537,7 +2537,7 @@ impl AppStore {
         self.telemetry_gen.update(|g| *g = g.wrapping_add(1));
     }
 
-    fn poll_native_telemetry_once(&self) {
+    pub(crate) fn poll_native_telemetry_once(&self) {
         let Some(engine) = self.mpv_engine_arc() else {
             return;
         };

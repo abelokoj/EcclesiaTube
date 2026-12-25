@@ -551,6 +551,7 @@ impl D3D11CompositionBridge {
     }
 }
 
+#[cfg(target_os = "windows")]
 fn validate_metrics(metrics: SurfaceMetrics) -> Result<(), PlayerWinError> {
     if metrics.width_px == 0 || metrics.height_px == 0 {
         return Err(PlayerWinError::InvalidDimensions {

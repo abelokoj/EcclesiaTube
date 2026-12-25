@@ -1257,7 +1257,7 @@ pub(crate) fn render_playlist_grid_card(
             view()
                 .mx_3()
                 .h(px(4.0))
-                .rounded_t_md()
+                .rounded_md()
                 .bg(move || theme().muted_foreground.opacity(0.28)),
         )
         .child(

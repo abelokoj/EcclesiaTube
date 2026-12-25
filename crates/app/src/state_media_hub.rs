@@ -9,22 +9,23 @@ use std::time::Duration;
 
 use ecclesia_tube_core::{
     AudioEqPreset, AudioEqualizerSettings, ChannelId, FeedKind, HdrToneMappingMode,
-    LocalMediaFolder, LocalMediaItem, LocalMediaKind, MediaPlatformKind, PlaybackSessionEvent,
-    PlaybackSourceKind, PlaybackState, Profile, ProfileId, QueueInsertPosition, RecapPeriod,
-    StudyNoteRecord, SubtitleAlignX, SubtitleAlignY, SubtitleAssOverride, SubtitleBorderStyle,
-    SubtitleStylePreset, SubtitleStyleSettings, VideoDetails, VideoId, VideoPlayability,
-    VideoQualityShaderSettings, VideoSummary, VideoUpscalePreset, WorkspaceKind, YearRecapSummary,
-    build_local_media_item, format_recap_duration, local_media_id_for_path,
-    parse_media_filename_metadata, scan_local_media_directory,
+    LocalMediaFolder, LocalMediaItem, LocalMediaKind, MediaPlatformKind, MediaSource,
+    PlaybackSessionEvent, PlaybackSourceKind, PlaybackState, Profile, ProfileId,
+    QueueInsertPosition, RecapPeriod, StudyNoteRecord, SubtitleAlignX, SubtitleAlignY,
+    SubtitleAssOverride, SubtitleBorderStyle, SubtitleStylePreset, SubtitleStyleSettings,
+    VideoDetails, VideoId, VideoPlayability, VideoQualityShaderSettings, VideoSummary,
+    VideoUpscalePreset, WorkspaceKind, YearRecapSummary, build_local_media_item,
+    format_recap_duration, local_media_id_for_path, parse_media_filename_metadata,
+    scan_local_media_directory,
 };
 use ecclesia_tube_downloads::{
     ClipExportFormat, ClipExportRequest, discover_ffmpeg_binary, export_ab_clip,
 };
-use ecclesia_tube_packs::{WhisperModelTier, inspect_whisper_pack, transcribe_media_with_whisper};
+use ecclesia_tube_packs::{inspect_whisper_pack, transcribe_media_with_whisper};
 use ecclesia_tube_platform::open_folder_in_shell;
 use ecclesia_tube_player::select_media_streams_with_prefs;
 use ecclesia_tube_store::{ALL_CHANNELS_PROFILE_ID, LOCAL_MEDIA_PROFILE_ID};
-use nsh_core::file_dialog::{FileFilter, OpenDialog, SaveDialog};
+use nsh_core::file_dialog::FileFilter;
 use nsh_core::prelude::*;
 
 use crate::state::{
@@ -143,8 +144,7 @@ impl AppStore {
         }
         let this = *self;
         self.spawn_on_root(async move {
-            let dialog = OpenDialog::files()
-                .multiple(true)
+            let Ok(paths) = file_dialog()
                 .title("Open Local Video, Music, or Audio Files")
                 .filter(FileFilter::new(
                     "All Supported Media",
@@ -163,8 +163,10 @@ impl AppStore {
                     [
                         "mp3", "flac", "wav", "opus", "ogg", "m4a", "aac", "aiff", "alac",
                     ],
-                ));
-            let Ok(Ok(Some(paths))) = pick_paths(dialog).await else {
+                ))
+                .open_files()
+                .await
+            else {
                 return;
             };
             if paths.is_empty() {
@@ -206,11 +208,11 @@ impl AppStore {
         }
         let this = *self;
         self.spawn_on_root(async move {
-            let dialog = OpenDialog::folders().title("Add Local Video, Music, or Audio Folder");
-            let Ok(Ok(Some(paths))) = pick_paths(dialog).await else {
-                return;
-            };
-            let Some(folder_path) = paths.into_iter().next() else {
+            let Ok(Some(folder_path)) = file_dialog()
+                .title("Add Local Video, Music, or Audio Folder")
+                .open_folder()
+                .await
+            else {
                 return;
             };
             let path_str = folder_path.to_string_lossy().into_owned();
@@ -608,7 +610,8 @@ impl AppStore {
                                     now,
                                 );
                             }
-                            this.watch_queue.set(guard.items().to_vec());
+                            this.watch_queue
+                                .set(guard.items().iter().map(|i| i.video.clone()).collect());
                         });
                         this.status_toast.set(Some(format!(
                             "Loaded {} podcast episodes from {}",
@@ -687,11 +690,11 @@ impl AppStore {
                 return None;
             }
             if let Some(ref cur) = current_vid
-                && let Some(pos) = queue.iter().position(|item| &item.video.id == cur)
+                && let Some(pos) = queue.iter().position(|item| &item.id == cur)
             {
-                return queue.get(pos + 1).map(|item| item.video.id.clone());
+                return queue.get(pos + 1).map(|item| item.id.clone());
             }
-            queue.first().map(|item| item.video.id.clone())
+            queue.first().map(|item| item.id.clone())
         });
         let Some(target_id) = next_vid else {
             return;
@@ -908,13 +911,12 @@ impl AppStore {
         }
         let this = *self;
         self.spawn_on_root(async move {
-            let dialog = OpenDialog::files()
+            let Ok(Some(path)) = file_dialog()
                 .title("Load Secondary Subtitle File (Dual Subtitles)")
-                .filter(FileFilter::new("Subtitles", ["vtt", "srt", "ass", "ssa"]));
-            let Ok(Ok(Some(paths))) = pick_paths(dialog).await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
+                .filter(FileFilter::new("Subtitles", ["vtt", "srt", "ass", "ssa"]))
+                .open_file()
+                .await
+            else {
                 return;
             };
             let label = path
@@ -968,33 +970,33 @@ impl AppStore {
                 (local.to_string_lossy().into_owned(), None)
             } else if let Some(manifest) = self.watch_manifest.get_untracked() {
                 let ps = self.settings.with_untracked(|s| s.player.clone());
-                let sel = select_media_streams_with_prefs(
+                let Some(sel) = select_media_streams_with_prefs(
                     &manifest,
                     ps.default_quality,
                     ps.format_mode,
+                    ps.default_audio_language.as_deref(),
                     ps.enhancements.preferred_codec,
                     ps.enhancements.disable_high_framerate,
-                );
+                ) else {
+                    self.status_toast
+                        .set(Some("No active stream available to clip.".to_owned()));
+                    return;
+                };
                 if format.is_audio_only() {
                     if let Some(audio) = sel.audio {
-                        (audio.url, None)
-                    } else if let Some(video) = sel.video {
-                        (video.url, None)
-                    } else if let Some(hls) = sel.hls_url {
-                        (hls, None)
+                        (audio.url.clone(), None)
+                    } else if let Some(sep_audio) = sel.separate_audio_url {
+                        (sep_audio.to_owned(), None)
                     } else {
-                        self.status_toast
-                            .set(Some("No active audio stream available to clip.".to_owned()));
-                        return;
+                        (sel.primary_url.to_owned(), None)
                     }
                 } else if let Some(video) = sel.video {
-                    (video.url, sel.audio.map(|a| a.url))
-                } else if let Some(hls) = sel.hls_url {
-                    (hls, None)
+                    (video.url.clone(), sel.audio.map(|a| a.url.clone()))
                 } else {
-                    self.status_toast
-                        .set(Some("No active video stream available to clip.".to_owned()));
-                    return;
+                    (
+                        sel.primary_url.to_owned(),
+                        sel.separate_audio_url.map(str::to_owned),
+                    )
                 }
             } else {
                 self.status_toast.set(Some(
@@ -1027,11 +1029,13 @@ impl AppStore {
 
         let this = *self;
         self.spawn_on_root(async move {
-            let dialog = SaveDialog::new()
+            let Ok(Some(output_path)) = file_dialog()
                 .title(format!("Export {}", format.display_name()))
                 .file_name(suggested)
-                .filter(FileFilter::new(format.display_name(), [ext]));
-            let Ok(Ok(Some(output_path))) = pick_save_path(dialog).await else {
+                .filter(FileFilter::new(format.display_name(), [ext]))
+                .save_file()
+                .await
+            else {
                 return;
             };
             this.clip_export_busy.set(true);
@@ -1086,11 +1090,10 @@ impl AppStore {
             && let Some(engine) = self.mpv_engine_arc()
             && let Ok(png_bytes) = engine.capture_frame_png()
         {
-            let dir = resolve_screenshot_directory(
-                self.settings
-                    .with_untracked(|s| s.player.screenshot_folder_path.as_deref()),
-            )
-            .join("study_notes");
+            let custom_dir = self
+                .settings
+                .with_untracked(|s| s.player.screenshot_folder_path.clone());
+            let dir = resolve_screenshot_directory(custom_dir.as_deref()).join("study_notes");
             if std::fs::create_dir_all(&dir).is_ok() {
                 let fname = format!("{}_{}s_{}.png", video.summary.id.as_str(), ts, unix_now());
                 let full = dir.join(&fname);
@@ -1289,13 +1292,12 @@ impl AppStore {
         let dir = self.external_locales_dir();
         let this = *self;
         self.spawn_on_root(async move {
-            let dialog = OpenDialog::files()
+            let Ok(Some(path)) = file_dialog()
                 .title("Import Community Language Pack (.json)")
-                .filter(FileFilter::new("Locale JSON", ["json"]));
-            let Ok(Ok(Some(paths))) = pick_paths(dialog).await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
+                .filter(FileFilter::new("Locale JSON", ["json"]))
+                .open_file()
+                .await
+            else {
                 return;
             };
             let tag = path
@@ -1336,11 +1338,13 @@ impl AppStore {
         }
         let this = *self;
         self.spawn_on_root(async move {
-            let dialog = SaveDialog::new()
+            let Ok(Some(path)) = file_dialog()
                 .title("Export English Translation Template (en.json)")
                 .file_name("ecclesia-tube-en-template.json")
-                .filter(FileFilter::new("Locale JSON", ["json"]));
-            let Ok(Ok(Some(path))) = pick_save_path(dialog).await else {
+                .filter(FileFilter::new("Locale JSON", ["json"]))
+                .save_file()
+                .await
+            else {
                 return;
             };
             match std::fs::write(&path, export_english_template_json()) {
@@ -1506,11 +1510,13 @@ impl AppStore {
         let filename = format!("ecclesia-tube-recap-{slug}.{ext}");
         let this = *self;
         self.spawn_on_root(async move {
-            let dialog = SaveDialog::new()
+            let Ok(Some(path)) = file_dialog()
                 .title(format!("Export Year in Review ({label})"))
                 .file_name(filename)
-                .filter(FileFilter::new(label, [ext]));
-            let Ok(Ok(Some(path))) = pick_save_path(dialog).await else {
+                .filter(FileFilter::new(label, [ext]))
+                .save_file()
+                .await
+            else {
                 return;
             };
             match std::fs::write(&path, content) {
