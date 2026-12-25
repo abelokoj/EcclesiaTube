@@ -3199,10 +3199,13 @@ impl MpvRenderEngine {
     pub fn frame_step(&self) -> Result<(), PlayerError> {
         self.signal.clear_pending_seek();
         let mut guard = self.lock_inner()?;
-        let sess = require_session(&guard)?;
-        sess.run_command(&["frame-step"])?;
+        let pos = {
+            let sess = require_session(&guard)?;
+            sess.run_command(&["frame-step"])?;
+            sess.get_property_f64("time-pos")
+        };
         guard.telemetry.state = PlaybackState::Paused;
-        if let Some(pos) = sess.get_property_f64("time-pos")
+        if let Some(pos) = pos
             && pos.is_finite()
             && pos >= 0.0
         {
@@ -3221,10 +3224,13 @@ impl MpvRenderEngine {
     pub fn frame_back_step(&self) -> Result<(), PlayerError> {
         self.signal.clear_pending_seek();
         let mut guard = self.lock_inner()?;
-        let sess = require_session(&guard)?;
-        sess.run_command(&["frame-back-step"])?;
+        let pos = {
+            let sess = require_session(&guard)?;
+            sess.run_command(&["frame-back-step"])?;
+            sess.get_property_f64("time-pos")
+        };
         guard.telemetry.state = PlaybackState::Paused;
-        if let Some(pos) = sess.get_property_f64("time-pos")
+        if let Some(pos) = pos
             && pos.is_finite()
             && pos >= 0.0
         {
