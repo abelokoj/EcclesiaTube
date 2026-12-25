@@ -57,7 +57,7 @@ jobs:
 
       - name: Build Dual-Scope MSI 5.0 installer
         shell: powershell
-        run: .\platforms\windows\build-msi.ps1 -Release 0 -Exe target\release\ecclesiatube.exe -CliExe target\release\ecclesiatube-cli.exe -OutDir dist
+        run: .\platforms\windows\build-msi.ps1 -Release ${{ github.run_number }} -Exe target\release\ecclesiatube.exe -CliExe target\release\ecclesiatube-cli.exe -OutDir dist
 
       - name: Build Inno Setup 6 EXE installer
         shell: powershell
@@ -75,8 +75,11 @@ jobs:
             choco install innosetup -y --no-progress
             $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           }
-          $date = Get-Date -Format 'yyyy-MM-dd'
-          & $iscc "/DReleaseDate=$date" "/DBinDir=..\..\target\release" "/DOutDir=..\..\dist" "platforms\windows\ecclesiatube.iss"
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(\d+\.\d+\.\d+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          $releaseDate = Get-Date -Format 'yyyy-MM-dd'
+          $shortDate = Get-Date -Format 'yy-MM-dd'
+          $outputBase = "EcclesiaTube-v$shortDate.${{ github.run_number }}-v$version-win-x64"
+          & $iscc "/DAppVersion=$version" "/DReleaseDate=$releaseDate" "/DOutputBase=$outputBase" "/DBinDir=..\..\target\release" "/DOutDir=..\..\dist" "platforms\windows\ecclesiatube.iss"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Generate SHA-256 checksums

@@ -29,14 +29,17 @@ Silent and scripted deployments:
   - Skip protocol:     msiexec /i EcclesiaTube-....msi REGISTERPROTOCOL="" /qn
 
 .PARAMETER Release
-Release counter N in the output filename (starting at 1; use 0 for local test builds).
+Optional monotonic release counter N in the output filename. When omitted, automatically selects
+`max(existing N in OutDir) + 1` (starting at 1) and refuses to overwrite an existing installer.
+Pass `-Release 0` for throwaway test builds in a temp folder.
 
 .EXAMPLE
-powershell -ExecutionPolicy Bypass -File platforms/windows/build-msi.ps1 -Release 1
+powershell -ExecutionPolicy Bypass -File platforms/windows/build-msi.ps1
+powershell -ExecutionPolicy Bypass -File platforms/windows/build-msi.ps1 -Release 5
 #>
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)] [int] $Release,
+    [int] $Release = -1,
     [string] $Exe = 'target/release/ecclesiatube.exe',
     [string] $CliExe = 'target/release/ecclesiatube-cli.exe',
     [string] $OutDir = 'dist',
@@ -596,8 +599,21 @@ try {
     }
     New-Item -ItemType Directory -Force $OutDir | Out-Null
     $OutDir = (Resolve-Path $OutDir).Path
+    if ($Release -lt 0) {
+        $maxExisting = 0
+        Get-ChildItem -Path $OutDir -File -Filter 'EcclesiaTube-v*-win*-x64.*' -ErrorAction SilentlyContinue | ForEach-Object {
+            if ($_.Name -match '^EcclesiaTube-v\d{2}-\d{2}-\d{2}\.(\d+)-v') {
+                $n = [int]$Matches[1]
+                if ($n -gt $maxExisting) { $maxExisting = $n }
+            }
+        }
+        $Release = $maxExisting + 1
+    }
     $name = "EcclesiaTube-v$Date.$Release-v$version-win-x64"
     $msi = Join-Path $OutDir "$name.msi"
+    if ($Release -gt 0 -and (Test-Path -LiteralPath $msi)) {
+        throw "Refusing to overwrite existing installer: $msi (pass a higher -Release number)"
+    }
 }
 finally { Pop-Location }
 
