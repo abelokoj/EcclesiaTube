@@ -343,6 +343,12 @@ pub(crate) fn channel_view(store: AppStore) -> impl IntoElement {
                                 .flex_wrap()
                                 .items_center()
                                 .gap_2()
+                                .child(when(
+                                    move || !channel_prefs.get().distraction.hide_channel_home_tab,
+                                    move || {
+                                        chan_extra_tab_pill(store, "Home", ChannelExtraTab::Home)
+                                    },
+                                ))
                                 .child(chan_extra_tab_pill(
                                     store,
                                     "Videos",
@@ -463,7 +469,18 @@ pub(crate) fn channel_view(store: AppStore) -> impl IntoElement {
                                             move || store.search_active_channel(String::new()),
                                         )
                                     },
-                                )),
+                                ))
+                                .child(dynamic(move || {
+                                    let zoom = store.grid_zoom_percent();
+                                    (zoom != 100).then(move || {
+                                        ui_button(
+                                            SharedString::from(format!("{zoom}% (Reset)")),
+                                            ButtonVariant::Outline,
+                                            ControlSize::Xs,
+                                            move || store.reset_grid_zoom(),
+                                        )
+                                    })
+                                })),
                         )
                 },
             ))
@@ -489,7 +506,91 @@ pub(crate) fn channel_view(store: AppStore) -> impl IntoElement {
                 }
 
                 let loading = store.channel_loading.get();
+                let has_more = store.active_channel_tab_has_more();
+                let loading_more = store.channel_loading_more.get();
+                let loading_all = store.channel_loading_all.get();
                 match store.channel_extra_tab.get() {
+                    ChannelExtraTab::Home => {
+                        let home_videos: Vec<VideoSummary> = store
+                            .channel_home_videos
+                            .get()
+                            .into_iter()
+                            .filter(|v| store.should_show_video(v, FilterSurface::ChannelPage))
+                            .collect();
+                        let home_playlists = store.channel_home_playlists.get();
+                        if loading && home_videos.is_empty() && home_playlists.is_empty() {
+                            return ui_empty_state(
+                                IconId::Refresh,
+                                "Loading channel Home...",
+                                "Fetching featured shelves, videos, and playlists...",
+                                palette_fn,
+                            )
+                            .into_element();
+                        }
+                        if home_videos.is_empty() && home_playlists.is_empty() {
+                            return ui_empty_state(
+                                IconId::Subscriptions,
+                                "No featured Home shelves found",
+                                "Open the Videos, Shorts, Live, or Playlists tabs to browse all uploads.",
+                                palette_fn,
+                            )
+                            .into_element();
+                        }
+                        let mut col = view().gap_5();
+                        if !home_videos.is_empty() {
+                            col = col
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            text("Featured Videos & Shorts")
+                                                .text_base()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(move || theme().foreground),
+                                        )
+                                        .child(ui_badge(
+                                            format!("{} loaded", home_videos.len()),
+                                            BadgeTone::Neutral,
+                                        )),
+                                )
+                                .child(render_video_grid(
+                                    store,
+                                    home_videos,
+                                    layout_style,
+                                    &prefs.distraction,
+                                ));
+                        }
+                        if !home_playlists.is_empty() {
+                            col = col
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            text("Featured Playlists")
+                                                .text_base()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(move || theme().foreground),
+                                        )
+                                        .child(ui_badge(
+                                            format!("{} playlists", home_playlists.len()),
+                                            BadgeTone::Neutral,
+                                        )),
+                                )
+                                .child(render_playlist_collection(
+                                    store,
+                                    home_playlists,
+                                    false,
+                                    is_modern,
+                                    "No featured playlists",
+                                    "",
+                                ));
+                        }
+                        col.into_element()
+                    }
                     ChannelExtraTab::Videos
                     | ChannelExtraTab::Shorts
                     | ChannelExtraTab::Live => {
@@ -498,18 +599,18 @@ pub(crate) fn channel_view(store: AppStore) -> impl IntoElement {
                             ChannelExtraTab::Live => FeedKind::Live,
                             _ => FeedKind::Videos,
                         };
-                        let source_items = {
-                            let fetched = store.channel_feed_items.get();
-                            if fetched.is_empty() {
-                                store.feed_items.get()
-                            } else {
-                                fetched
-                            }
+                        let fetched = store.channel_feed_items.get();
+                        let source_items = if fetched.is_empty() && loading {
+                            store.feed_items.get()
+                        } else {
+                            fetched
                         };
                         let videos: Vec<VideoSummary> = source_items
                             .into_iter()
                             .filter(|item| {
-                                item.video.channel_id == cid && item.feed_kind == feed_kind
+                                (item.video.channel_id == cid
+                                    || item.video.channel_id.as_str() == "UCunknown")
+                                    && item.feed_kind == feed_kind
                             })
                             .map(|item| item.video)
                             .filter(|v| store.should_show_video(v, FilterSurface::ChannelPage))
@@ -519,7 +620,7 @@ pub(crate) fn channel_view(store: AppStore) -> impl IntoElement {
                             return ui_empty_state(
                                 IconId::Refresh,
                                 "Loading channel uploads...",
-                                "Fetching latest videos from this channel...",
+                                "Fetching full catalog from this creator...",
                                 palette_fn,
                             )
                             .into_element();
@@ -528,38 +629,112 @@ pub(crate) fn channel_view(store: AppStore) -> impl IntoElement {
                             return ui_empty_state(
                                 IconId::Subscriptions,
                                 "No videos in this channel tab",
-                                "Switch tabs or refresh feeds to fetch the latest uploads.",
+                                "This creator has no published uploads in this tab.",
                                 palette_fn,
                             )
                             .into_element();
                         }
-                        render_video_grid(store, videos, layout_style, &prefs.distraction)
-                            .into_element()
+                        let loaded_count = videos.len();
+                        let mut col = view()
+                            .gap_4()
+                            .child(render_video_grid(
+                                store,
+                                videos,
+                                layout_style,
+                                &prefs.distraction,
+                            ));
+                        if has_more || loading_all {
+                            col = col.child(render_channel_pagination_footer(
+                                store,
+                                is_modern,
+                                loaded_count,
+                                loading_more,
+                                loading_all,
+                            ));
+                        }
+                        col.into_element()
                     }
-                    ChannelExtraTab::Playlists => render_playlist_collection(
-                        store,
-                        store.channel_playlists.get(),
-                        loading,
-                        is_modern,
-                        "No public playlists found",
-                        "This channel has no public playlists or they have not finished loading.",
-                    ),
-                    ChannelExtraTab::Releases => render_playlist_collection(
-                        store,
-                        store.channel_releases.get(),
-                        loading,
-                        is_modern,
-                        "No releases found",
-                        "This channel does not publish album or single releases.",
-                    ),
-                    ChannelExtraTab::Podcasts => render_playlist_collection(
-                        store,
-                        store.channel_podcasts.get(),
-                        loading,
-                        is_modern,
-                        "No podcasts found",
-                        "This channel does not publish podcast collections.",
-                    ),
+                    ChannelExtraTab::Playlists => {
+                        let pls = store.channel_playlists.get();
+                        let loaded_count = pls.len();
+                        let body = render_playlist_collection(
+                            store,
+                            pls,
+                            loading,
+                            is_modern,
+                            "No public playlists found",
+                            "This channel has no public playlists or they have not finished loading.",
+                        );
+                        if has_more || loading_all {
+                            view()
+                                .gap_4()
+                                .child(body)
+                                .child(render_channel_pagination_footer(
+                                    store,
+                                    is_modern,
+                                    loaded_count,
+                                    loading_more,
+                                    loading_all,
+                                ))
+                                .into_element()
+                        } else {
+                            body
+                        }
+                    }
+                    ChannelExtraTab::Releases => {
+                        let rels = store.channel_releases.get();
+                        let loaded_count = rels.len();
+                        let body = render_playlist_collection(
+                            store,
+                            rels,
+                            loading,
+                            is_modern,
+                            "No releases found",
+                            "This channel does not publish album or single releases.",
+                        );
+                        if has_more || loading_all {
+                            view()
+                                .gap_4()
+                                .child(body)
+                                .child(render_channel_pagination_footer(
+                                    store,
+                                    is_modern,
+                                    loaded_count,
+                                    loading_more,
+                                    loading_all,
+                                ))
+                                .into_element()
+                        } else {
+                            body
+                        }
+                    }
+                    ChannelExtraTab::Podcasts => {
+                        let pods = store.channel_podcasts.get();
+                        let loaded_count = pods.len();
+                        let body = render_playlist_collection(
+                            store,
+                            pods,
+                            loading,
+                            is_modern,
+                            "No podcasts found",
+                            "This channel does not publish podcast collections.",
+                        );
+                        if has_more || loading_all {
+                            view()
+                                .gap_4()
+                                .child(body)
+                                .child(render_channel_pagination_footer(
+                                    store,
+                                    is_modern,
+                                    loaded_count,
+                                    loading_more,
+                                    loading_all,
+                                ))
+                                .into_element()
+                        } else {
+                            body
+                        }
+                    }
                     ChannelExtraTab::Posts => {
                         let posts = store.channel_posts.get();
                         if loading && posts.is_empty() {
@@ -580,6 +755,7 @@ pub(crate) fn channel_view(store: AppStore) -> impl IntoElement {
                             )
                             .into_element();
                         }
+                        let loaded_count = posts.len();
                         let mut col = view().gap_3();
                         for post in posts {
                             col = col.child(render_community_post_card(
@@ -587,6 +763,15 @@ pub(crate) fn channel_view(store: AppStore) -> impl IntoElement {
                                 post,
                                 is_modern,
                                 &prefs.distraction,
+                            ));
+                        }
+                        if has_more || loading_all {
+                            col = col.child(render_channel_pagination_footer(
+                                store,
+                                is_modern,
+                                loaded_count,
+                                loading_more,
+                                loading_all,
                             ));
                         }
                         col.into_element()
@@ -1027,13 +1212,15 @@ fn render_playlist_collection(
         let pid = pl.id.clone();
         let card = if is_modern {
             view()
-                .w(px(300.0))
+                .w(move || Length::from(px(store.grid_card_width_px(300.0))))
                 .rounded_xl()
                 .bg(move || theme().card)
                 .p_4()
                 .gap_2()
         } else {
-            ui_surface().w(px(300.0)).gap_2()
+            ui_surface()
+                .w(move || Length::from(px(store.grid_card_width_px(300.0))))
+                .gap_2()
         };
         grid = grid.child(
             card.child(
@@ -1301,6 +1488,7 @@ fn render_video_grid(
                 dearrow_thumbnail_url: dearrow_thumb,
                 in_playlist,
                 hide_uploader_name: hide_uploader,
+                card_width_px: Some(Box::new(move || store.grid_card_width_px(284.0))),
                 on_play_next: Some(Box::new(move || store.play_next_insert(v_next.clone()))),
                 on_add_to_playlist: Some(Box::new(move || {
                     store.open_playlist_picker(v_pl.clone());
@@ -1359,8 +1547,16 @@ fn render_modern_channel_video_card(
     let vid_copy = v.id.clone();
     let vid_hover = v.id.clone();
 
+    let is_short = v.kind == FeedKind::Shorts;
+    let base_w = if is_short { 196.0_f32 } else { 292.0_f32 };
+    let aspect = if is_short {
+        1.45_f32
+    } else {
+        9.0_f32 / 16.0_f32
+    };
+
     view()
-        .w(px(292.0))
+        .w(move || Length::from(px(store.grid_card_width_px(base_w))))
         .gap_2()
         .on_mouse_enter(move |_: &MouseEvent| {
             store.schedule_hover_prefetch(vid_hover.clone());
@@ -1373,7 +1569,7 @@ fn render_modern_channel_video_card(
                 .accessibility_label(display_title.clone())
                 .on_press(move || store.open_watch(v_watch.clone()))
                 .w_full()
-                .h(px(164.0))
+                .h(move || Length::from(px((store.grid_card_width_px(base_w) * aspect).round())))
                 .rounded_xl()
                 .bg(move || {
                     theme()
@@ -1543,6 +1739,83 @@ fn render_modern_channel_video_card(
                     }))
             },
         ))
+}
+
+fn render_channel_pagination_footer(
+    store: AppStore,
+    is_modern: bool,
+    loaded_count: usize,
+    loading_more: bool,
+    loading_all: bool,
+) -> impl IntoElement {
+    let status_label = if loading_all {
+        format!("Loading full catalog... ({loaded_count} loaded)")
+    } else if loading_more {
+        format!("Loading next page... ({loaded_count} loaded)")
+    } else {
+        format!("{loaded_count} loaded")
+    };
+    view()
+        .w_full()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .justify_center()
+        .gap_3()
+        .py_3()
+        .child(ui_badge(status_label, BadgeTone::Neutral))
+        .child(if loading_all {
+            ui_button(
+                "Stop Loading",
+                ButtonVariant::Outline,
+                ControlSize::Sm,
+                move || store.stop_loading_all_channel_items(),
+            )
+            .into_element()
+        } else {
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(if is_modern {
+                    ui_soft_pill_button(
+                        if loading_more {
+                            "Loading..."
+                        } else {
+                            "Load More"
+                        },
+                        move || store.load_more_channel_items(),
+                    )
+                    .into_element()
+                } else {
+                    ui_button(
+                        if loading_more {
+                            "Loading..."
+                        } else {
+                            "Load More"
+                        },
+                        ButtonVariant::Secondary,
+                        ControlSize::Sm,
+                        move || store.load_more_channel_items(),
+                    )
+                    .into_element()
+                })
+                .child(if is_modern {
+                    ui_solid_pill_button("Load All", false, move || {
+                        store.load_all_channel_items();
+                    })
+                    .into_element()
+                } else {
+                    ui_button(
+                        "Load All",
+                        ButtonVariant::Primary,
+                        ControlSize::Sm,
+                        move || store.load_all_channel_items(),
+                    )
+                    .into_element()
+                })
+                .into_element()
+        })
 }
 
 fn channel_menu_row(label: &'static str, on_press: impl Fn() + 'static) -> impl IntoElement {

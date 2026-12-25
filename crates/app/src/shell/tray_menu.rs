@@ -108,13 +108,15 @@ pub(crate) fn bind_desktop_integrations(store: AppStore) {
                     MenuItem::separator(),
                     MenuItem::new("Zoom In")
                         .shortcut("mod+=")
-                        .on_select(move || store.adjust_ui_scale(10)),
+                        .on_select(move || store.dispatch_shortcut_action(ShortcutAction::ZoomIn)),
                     MenuItem::new("Zoom Out")
                         .shortcut("mod+-")
-                        .on_select(move || store.adjust_ui_scale(-10)),
+                        .on_select(move || store.dispatch_shortcut_action(ShortcutAction::ZoomOut)),
                     MenuItem::new("Reset Zoom")
                         .shortcut("mod+0")
-                        .on_select(move || store.reset_ui_scale()),
+                        .on_select(move || {
+                            store.dispatch_shortcut_action(ShortcutAction::ZoomReset);
+                        }),
                 ],
             ),
             MenuItem::submenu(
@@ -178,6 +180,9 @@ pub(crate) fn bind_desktop_integrations(store: AppStore) {
         });
     }
     on_key("mod+=", move |_| {
+        store.dispatch_shortcut_action(ShortcutAction::ZoomIn);
+    });
+    on_key("mod+shift+=", move |_| {
         store.dispatch_shortcut_action(ShortcutAction::ZoomIn);
     });
     on_key("mod+-", move |_| {

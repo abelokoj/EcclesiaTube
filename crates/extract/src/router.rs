@@ -20,7 +20,9 @@ use serde::{Deserialize, Serialize};
 use crate::ExtractError;
 use crate::cache::TtlCache;
 use crate::innertube_extra::{
-    ChannelAboutDetails, ChannelExtendedTab, ExploreCategory, LiveChatMode, LiveChatPage,
+    ChannelAboutDetails, ChannelExtendedTab, ChannelHomeData, ChannelPlaylistsPage,
+    ChannelPostsPage, ChannelVideosPage, ExploreCategory, LiveChatMode, LiveChatPage,
+    RemotePlaylistPage,
 };
 use crate::piped_client::PipedInstanceClient;
 use crate::proxy::{DEFAULT_HTTP_TIMEOUT, ProxyCredentials, build_ureq_agent, format_proxy_uri};
@@ -781,13 +783,146 @@ impl ExtractionRouter {
         &self,
         channel_id: &ChannelId,
     ) -> Result<Vec<PlaylistSummary>, MediaError> {
+        Ok(self.fetch_channel_playlists_page(channel_id, None)?.items)
+    }
+
+    /// Fetches one paginated page of public playlists created by `channel_id`.
+    ///
+    /// # Errors
+    /// Returns [`MediaError`] if no backend is available or the request fails.
+    pub fn fetch_channel_playlists_page(
+        &self,
+        channel_id: &ChannelId,
+        continuation: Option<&str>,
+    ) -> Result<ChannelPlaylistsPage, MediaError> {
         if let Some(ref rp) = self.rustypipe {
-            let items = rp.fetch_channel_playlists(channel_id)?;
+            let page = rp.fetch_channel_playlists_page(channel_id, continuation)?;
             self.record_source(ExtractionSourceKind::RustyPipe);
-            return Ok(items);
+            return Ok(page);
         }
         Err(MediaError::BackendUnavailable(
             "channel playlists require rustypipe backend".to_owned(),
+        ))
+    }
+
+    /// Fetches featured videos, shorts, and playlists from `channel_id`'s Home tab.
+    ///
+    /// # Errors
+    /// Returns [`MediaError`] if no backend is available or the request fails.
+    pub fn fetch_channel_home(
+        &self,
+        channel_id: &ChannelId,
+        channel_name_hint: Option<&str>,
+    ) -> Result<ChannelHomeData, MediaError> {
+        if let Some(ref rp) = self.rustypipe {
+            let home = rp.fetch_channel_home(channel_id, channel_name_hint)?;
+            self.record_source(ExtractionSourceKind::RustyPipe);
+            return Ok(home);
+        }
+        Err(MediaError::BackendUnavailable(
+            "channel home requires rustypipe backend".to_owned(),
+        ))
+    }
+
+    /// Fetches one paginated page of a channel's `Videos`, `Shorts`, or `Live` tab with
+    /// continuation support (bypassing the 15-item Atom RSS cap).
+    ///
+    /// # Errors
+    /// Returns [`MediaError`] if no backend is available or the request fails.
+    pub fn fetch_channel_tab_page(
+        &self,
+        channel_id: &ChannelId,
+        channel_name_hint: Option<&str>,
+        kind: FeedKind,
+        continuation: Option<&str>,
+    ) -> Result<ChannelVideosPage, MediaError> {
+        let mut last_err = None;
+
+        if self.config.primary_mode == PrimaryBackendMode::ProxyInstancePrimary
+            && continuation.is_none()
+            && self.has_active_proxy_instance()
+        {
+            match self.proxy_fetch_channel_feed(channel_id, kind) {
+                Ok(items) => {
+                    self.record_source(ExtractionSourceKind::SelfHostedProxy);
+                    return Ok(ChannelVideosPage {
+                        items,
+                        continuation: None,
+                    });
+                }
+                Err(err) => last_err = Some(err),
+            }
+        }
+
+        if let Some(ref rp) = self.rustypipe {
+            match rp.fetch_channel_tab_page(channel_id, channel_name_hint, kind, continuation) {
+                Ok(page) => {
+                    self.record_source(ExtractionSourceKind::RustyPipe);
+                    return Ok(page);
+                }
+                Err(err) => last_err = Some(err),
+            }
+        }
+
+        if continuation.is_none() && self.config.prefer_rss_for_feeds && kind != FeedKind::Posts {
+            match self.try_rss_channel_feed(channel_id, kind) {
+                Ok(items) => {
+                    self.record_source(ExtractionSourceKind::ConditionalRss);
+                    return Ok(ChannelVideosPage {
+                        items,
+                        continuation: None,
+                    });
+                }
+                Err(err) => last_err = Some(err),
+            }
+        }
+
+        if continuation.is_none()
+            && self.config.primary_mode != PrimaryBackendMode::ProxyInstancePrimary
+            && self.has_active_proxy_instance()
+        {
+            match self.proxy_fetch_channel_feed(channel_id, kind) {
+                Ok(items) => {
+                    self.record_source(ExtractionSourceKind::SelfHostedProxy);
+                    return Ok(ChannelVideosPage {
+                        items,
+                        continuation: None,
+                    });
+                }
+                Err(err) => last_err = Some(err),
+            }
+        }
+
+        Err(last_err.unwrap_or_else(|| {
+            MediaError::BackendUnavailable("no channel tab backend available".to_owned())
+        }))
+    }
+
+    /// Fetches one paginated page of a remote public playlist (`VL<playlistId>`).
+    ///
+    /// # Errors
+    /// Returns [`MediaError`] if no backend is available or the request fails.
+    pub fn fetch_playlist_page(
+        &self,
+        playlist_id: &PlaylistId,
+        continuation: Option<&str>,
+        start_index: usize,
+    ) -> Result<RemotePlaylistPage, MediaError> {
+        if let Some(ref rp) = self.rustypipe {
+            let page = rp.fetch_playlist_page(playlist_id, continuation, start_index)?;
+            self.record_source(ExtractionSourceKind::RustyPipe);
+            return Ok(page);
+        }
+        if continuation.is_none() {
+            let (summary, entries) = self.fetch_playlist(playlist_id)?;
+            return Ok(RemotePlaylistPage {
+                summary,
+                entries,
+                continuation: None,
+            });
+        }
+        Err(MediaError::BackendUnavailable(
+            "playlist pagination requires rustypipe backend".to_owned(),
         ))
     }
 
@@ -874,10 +1009,22 @@ impl ExtractionRouter {
         &self,
         channel_id: &ChannelId,
     ) -> Result<Vec<CommunityPost>, MediaError> {
+        Ok(self.fetch_channel_posts_page(channel_id, None)?.items)
+    }
+
+    /// Fetches one paginated page of public community posts from `channel_id`'s Posts tab.
+    ///
+    /// # Errors
+    /// Returns [`MediaError`] if no backend is available or the request fails.
+    pub fn fetch_channel_posts_page(
+        &self,
+        channel_id: &ChannelId,
+        continuation: Option<&str>,
+    ) -> Result<ChannelPostsPage, MediaError> {
         if let Some(ref rp) = self.rustypipe {
-            let posts = rp.fetch_channel_posts(channel_id)?;
+            let page = rp.fetch_channel_posts_page(channel_id, continuation)?;
             self.record_source(ExtractionSourceKind::RustyPipe);
-            return Ok(posts);
+            return Ok(page);
         }
         Err(MediaError::BackendUnavailable(
             "community posts require rustypipe backend".to_owned(),
@@ -922,14 +1069,9 @@ impl ExtractionRouter {
         &self,
         channel_id: &ChannelId,
     ) -> Result<Vec<PlaylistSummary>, MediaError> {
-        if let Some(ref rp) = self.rustypipe {
-            let items = rp.fetch_channel_extended_tab(channel_id, ChannelExtendedTab::Releases)?;
-            self.record_source(ExtractionSourceKind::RustyPipe);
-            return Ok(items);
-        }
-        Err(MediaError::BackendUnavailable(
-            "channel releases require rustypipe backend".to_owned(),
-        ))
+        Ok(self
+            .fetch_channel_extended_tab_page(channel_id, ChannelExtendedTab::Releases, None)?
+            .items)
     }
 
     /// Fetches podcast collections from `channel_id`'s Podcasts tab.
@@ -940,13 +1082,28 @@ impl ExtractionRouter {
         &self,
         channel_id: &ChannelId,
     ) -> Result<Vec<PlaylistSummary>, MediaError> {
+        Ok(self
+            .fetch_channel_extended_tab_page(channel_id, ChannelExtendedTab::Podcasts, None)?
+            .items)
+    }
+
+    /// Fetches one paginated page of `Releases` or `Podcasts` collections for `channel_id`.
+    ///
+    /// # Errors
+    /// Returns [`MediaError`] if no backend is available or the request fails.
+    pub fn fetch_channel_extended_tab_page(
+        &self,
+        channel_id: &ChannelId,
+        tab: ChannelExtendedTab,
+        continuation: Option<&str>,
+    ) -> Result<ChannelPlaylistsPage, MediaError> {
         if let Some(ref rp) = self.rustypipe {
-            let items = rp.fetch_channel_extended_tab(channel_id, ChannelExtendedTab::Podcasts)?;
+            let page = rp.fetch_channel_extended_tab_page(channel_id, tab, continuation)?;
             self.record_source(ExtractionSourceKind::RustyPipe);
-            return Ok(items);
+            return Ok(page);
         }
         Err(MediaError::BackendUnavailable(
-            "channel podcasts require rustypipe backend".to_owned(),
+            "channel extended tabs require rustypipe backend".to_owned(),
         ))
     }
 
@@ -1176,7 +1333,13 @@ impl MediaSource for ExtractionRouter {
     ) -> Result<Vec<FeedItem>, MediaError> {
         let mut last_err = None;
 
-        if self.config.prefer_rss_for_feeds && kind != FeedKind::Posts {
+        // Honor custom RSS endpoints or RSS-only backend mode first; otherwise prefer full
+        // paginated InnerTube channel tabs over YouTube's 15-item Atom RSS feed cap.
+        let use_rss_first = self.config.prefer_rss_for_feeds
+            && kind != FeedKind::Posts
+            && (self.config.rss_base_url.is_some()
+                || self.config.primary_mode == PrimaryBackendMode::ProxyAndSidecarOnly);
+        if use_rss_first {
             match self.try_rss_channel_feed(channel_id, kind) {
                 Ok(items) => {
                     self.record_source(ExtractionSourceKind::ConditionalRss);
@@ -1202,6 +1365,16 @@ impl MediaSource for ExtractionRouter {
             match rp.fetch_channel_feed(channel_id, kind) {
                 Ok(items) => {
                     self.record_source(ExtractionSourceKind::RustyPipe);
+                    return Ok(items);
+                }
+                Err(err) => last_err = Some(err),
+            }
+        }
+
+        if !use_rss_first && self.config.prefer_rss_for_feeds && kind != FeedKind::Posts {
+            match self.try_rss_channel_feed(channel_id, kind) {
+                Ok(items) => {
+                    self.record_source(ExtractionSourceKind::ConditionalRss);
                     return Ok(items);
                 }
                 Err(err) => last_err = Some(err),

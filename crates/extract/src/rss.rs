@@ -415,9 +415,22 @@ fn refresh_one_channel(
                     Err(err) => break Err(err),
                 }
             }
-            Err(ExtractError::Media(MediaError::NotFound(_))) if !tried_fallback => {
+            Err(ExtractError::Media(MediaError::NotFound(_)))
+                if !tried_fallback && target.feed_kind == FeedKind::Videos =>
+            {
                 tried_fallback = true;
                 active_url = fallback_url.clone();
+            }
+            Err(ExtractError::Media(MediaError::NotFound(_)))
+                if target.feed_kind != FeedKind::Videos =>
+            {
+                // Channels without Shorts or Live streams return 404 for UUSH/UULV playlists;
+                // return an empty bucket instead of polluting Shorts/Live with regular uploads.
+                break Ok(SingleChannelOutcome::Updated {
+                    items: Vec::new(),
+                    etag: None,
+                    last_modified: None,
+                });
             }
             Err(err) if is_retryable(&err) && attempt < config.max_retries => {
                 let factor = 1u32.checked_shl(attempt).unwrap_or(1);

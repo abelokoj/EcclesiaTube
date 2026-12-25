@@ -150,6 +150,33 @@ pub(crate) fn subscriptions_view(store: AppStore) -> impl IntoElement {
                                 move || store.browse_layout.set(BrowseLayout::List),
                             ))
                             .child(dynamic(move || {
+                                let zoom = store.grid_zoom_percent();
+                                (zoom != 100).then(move || {
+                                    ui_button(
+                                        SharedString::from(format!("{zoom}% (Reset)")),
+                                        ButtonVariant::Outline,
+                                        ControlSize::Xs,
+                                        move || store.reset_grid_zoom(),
+                                    )
+                                })
+                            }))
+                            .child(dynamic(move || {
+                                if layout_style_memo.get() == UiLayoutStyle::CinemaModern {
+                                    ui_soft_pill_button("Load Older", move || {
+                                        store.load_deeper_subscription_uploads();
+                                    })
+                                    .into_element()
+                                } else {
+                                    ui_button(
+                                        "Load Older",
+                                        ButtonVariant::Outline,
+                                        ControlSize::Sm,
+                                        move || store.load_deeper_subscription_uploads(),
+                                    )
+                                    .into_element()
+                                }
+                            }))
+                            .child(dynamic(move || {
                                 if layout_style_memo.get() == UiLayoutStyle::CinemaModern {
                                     ui_soft_pill_button(
                                         move || store.tr("common.refresh"),
@@ -629,8 +656,17 @@ fn render_feed_items_group(
                                 .on_press(move || store.open_watch(v_watch.clone()))
                                 .child(if is_modern {
                                     view()
-                                        .w(px(128.0))
-                                        .h(px(72.0))
+                                        .w(move || {
+                                            Length::from(px((128.0 * store.grid_scale_factor())
+                                                .clamp(84.0, 240.0)))
+                                        })
+                                        .h(move || {
+                                            Length::from(px(((128.0 * store.grid_scale_factor())
+                                                .clamp(84.0, 240.0)
+                                                * 9.0
+                                                / 16.0)
+                                                .round()))
+                                        })
                                         .rounded_lg()
                                         .overflow_hidden()
                                         .relative()
@@ -2202,7 +2238,7 @@ pub(crate) fn hashtag_view(store: AppStore) -> impl IntoElement {
     )
 }
 
-fn render_video_card(
+pub(crate) fn render_video_card(
     store: AppStore,
     video: VideoSummary,
     layout_style: UiLayoutStyle,
@@ -2279,6 +2315,7 @@ fn render_video_card(
             dearrow_thumbnail_url: dearrow_thumb,
             in_playlist,
             hide_uploader_name: hide_uploader,
+            card_width_px: Some(Box::new(move || store.grid_card_width_px(284.0))),
             on_play_next: Some(Box::new(move || store.play_next_insert(v_next.clone()))),
             on_add_to_playlist: Some(Box::new(move || store.open_playlist_picker(v_pl.clone()))),
             on_copy_url: Some(Box::new(move || store.copy_share_url(&vid_copy, None))),
@@ -2371,8 +2408,16 @@ fn render_cinema_modern_video_card(
     let cname_name = video.channel_name.clone();
     let cid_hide = video.channel_id.clone();
 
+    let is_short = video.kind == FeedKind::Shorts;
+    let base_w = if is_short { 196.0_f32 } else { 292.0_f32 };
+    let aspect = if is_short {
+        1.45_f32
+    } else {
+        9.0_f32 / 16.0_f32
+    };
+
     view()
-        .w(px(292.0))
+        .w(move || Length::from(px(store.grid_card_width_px(base_w))))
         .gap_2()
         .on_mouse_enter(move |_: &MouseEvent| {
             store.schedule_hover_prefetch(vid_hover.clone());
@@ -2380,13 +2425,13 @@ fn render_cinema_modern_video_card(
         .on_mouse_leave(move |_: &MouseEvent| {
             store.cancel_hover_prefetch();
         })
-        // Borderless rounded-xl 16:9 thumbnail
+        // Borderless rounded-xl thumbnail (16:9 for videos/live, portrait for Shorts)
         .child(
             button()
                 .accessibility_label(display_title.clone())
                 .on_press(move || store.open_watch(v_watch.clone()))
                 .w_full()
-                .h(px(164.0))
+                .h(move || Length::from(px((store.grid_card_width_px(base_w) * aspect).round())))
                 .rounded_xl()
                 .bg(move || {
                     theme()

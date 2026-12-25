@@ -226,6 +226,33 @@ pub fn build_ureq_agent(
     Ok(cfg.build().into())
 }
 
+/// Builds a streaming [`ureq::Agent`] tailored for long-running offline media and runtime-pack
+/// downloads: disables the whole-request global timeout so multi-minute 1080p/4K transfers never
+/// abort prematurely, while keeping bounded connect, response-header, and per-read stall timeouts.
+///
+/// # Errors
+/// Returns [`MediaError::BackendUnavailable`] if `proxy` is enabled with invalid fields.
+pub fn build_streaming_ureq_agent(
+    proxy: Option<&ProxySettings>,
+    credentials: Option<&ProxyCredentials>,
+) -> Result<ureq::Agent, MediaError> {
+    let mut cfg = ureq::Agent::config_builder()
+        .timeout_global(None)
+        .timeout_connect(Some(Duration::from_secs(15)))
+        .timeout_recv_response(Some(Duration::from_secs(30)))
+        .timeout_per_read(Some(Duration::from_secs(60)))
+        .max_idle_connections(16)
+        .max_idle_connections_per_host(6)
+        .user_agent(DEFAULT_USER_AGENT);
+
+    if let Some(settings) = proxy {
+        let ureq_proxy = build_ureq_proxy(settings, credentials)?;
+        cfg = cfg.proxy(ureq_proxy);
+    }
+
+    Ok(cfg.build().into())
+}
+
 /// Result of probing connectivity through a configured HTTP agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProxyProbeResult {

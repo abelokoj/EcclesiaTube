@@ -17,12 +17,16 @@ use ecclesia_tube_core::MediaError;
 use thiserror::Error;
 
 pub use innertube_extra::{
-    ChannelAboutDetails, ChannelExtendedTab, ChannelExternalLink, ExploreCategory, LiveChatMode,
-    LiveChatPage, extract_browse_endpoint_from_resolve_url, extract_live_chat_continuation,
+    ChannelAboutDetails, ChannelExtendedTab, ChannelExternalLink, ChannelHomeData,
+    ChannelPlaylistsPage, ChannelPostsPage, ChannelVideosPage, ExploreCategory, LiveChatMode,
+    LiveChatPage, RemotePlaylistPage, extract_browse_continuation_token,
+    extract_browse_endpoint_from_resolve_url, extract_live_chat_continuation,
     find_channel_tab_params, interleave_explore_videos, normalize_hashtag,
+    parse_innertube_channel_home_json, parse_innertube_channel_videos_page_json,
     parse_innertube_community_posts_json, parse_innertube_heatmap_json,
     parse_innertube_live_chat_json, parse_innertube_playlists_json,
-    parse_innertube_video_grid_json,
+    parse_innertube_playlists_page_json, parse_innertube_posts_page_json,
+    parse_innertube_remote_playlist_page_json, parse_innertube_video_grid_json,
 };
 pub use innertube_player::{
     DEFAULT_INNERTUBE_BASE_URL, DirectClientKind, DirectInnerTubePlayer, DirectPlayerMetadata,
@@ -36,8 +40,9 @@ pub use piped_client::{
     parse_piped_playlist_json, parse_piped_search_json, parse_piped_streams_json,
 };
 pub use proxy::{
-    DEFAULT_HTTP_TIMEOUT, DEFAULT_USER_AGENT, ProxyCredentials, ProxyProbeResult, build_ureq_agent,
-    build_ureq_proxy, format_proxy_uri, probe_agent_connectivity, validate_proxy_settings,
+    DEFAULT_HTTP_TIMEOUT, DEFAULT_USER_AGENT, ProxyCredentials, ProxyProbeResult,
+    build_streaming_ureq_agent, build_ureq_agent, build_ureq_proxy, format_proxy_uri,
+    probe_agent_connectivity, validate_proxy_settings,
 };
 pub use proxy_instance::{
     InstanceHealth, ProxyInstanceClient, build_proxy_search_path, parse_proxy_video_json,
@@ -1799,5 +1804,317 @@ mod tests {
         assert_eq!(popular[2].id.as_str(), "newsVid0001");
         assert_eq!(ExploreCategory::ALL.len(), 6);
         assert_eq!(ExploreCategory::All.destination_browse_ids().len(), 5);
+    }
+
+    #[test]
+    fn channel_2026_lockups_shorts_playlists_home_and_remote_playlist_parse_with_continuations() {
+        let cid = ChannelId::try_new("UCEwpTUF-FDHQwzcDx3eZ3hQ").expect("cid");
+
+        // 1. Channel Videos lockup (metadata row 0 has views/time, NO channel name -> fallback used)
+        let videos_json = serde_json::json!({
+            "contents": {
+                "twoColumnBrowseResultsRenderer": {
+                    "tabs": [{
+                        "tabRenderer": {
+                            "selected": true,
+                            "content": {
+                                "richGridRenderer": {
+                                    "contents": [
+                                        {
+                                            "richItemRenderer": {
+                                                "content": {
+                                                    "lockupViewModel": {
+                                                        "contentId": "CROsRH_tC9k",
+                                                        "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                                                        "contentImage": {
+                                                            "thumbnailViewModel": {
+                                                                "image": { "sources": [{ "url": "https://i.ytimg.com/vi/CROsRH_tC9k/hq720.jpg" }] },
+                                                                "overlays": [{
+                                                                    "thumbnailBottomOverlayViewModel": {
+                                                                        "badges": [{ "thumbnailBadgeViewModel": { "text": "1:45:10" } }]
+                                                                    }
+                                                                }]
+                                                            }
+                                                        },
+                                                        "metadata": {
+                                                            "lockupMetadataViewModel": {
+                                                                "title": { "content": "Conference Day 3 Evening" },
+                                                                "metadata": {
+                                                                    "contentMetadataViewModel": {
+                                                                        "metadataRows": [{
+                                                                            "metadataParts": [
+                                                                                { "text": { "content": "2.8K views" } },
+                                                                                { "text": { "content": "1 month ago" } }
+                                                                            ]
+                                                                        }]
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        {
+                                            "continuationItemRenderer": {
+                                                "continuationEndpoint": {
+                                                    "continuationCommand": {
+                                                        "token": "tok_videos_page_2",
+                                                        "request": "CONTINUATION_REQUEST_TYPE_BROWSE"
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    }]
+                }
+            }
+        })
+        .to_string();
+        let vpage = parse_innertube_channel_videos_page_json(
+            &videos_json,
+            &cid,
+            "Creator Name",
+            FeedKind::Videos,
+        )
+        .expect("parse videos page");
+        assert_eq!(vpage.items.len(), 1);
+        assert_eq!(vpage.items[0].video.id.as_str(), "CROsRH_tC9k");
+        assert_eq!(vpage.items[0].video.channel_id, cid);
+        assert_eq!(vpage.items[0].video.channel_name, "Creator Name");
+        assert_eq!(vpage.items[0].video.duration_secs, Some(6310));
+        assert_eq!(vpage.items[0].video.view_count, Some(2_800));
+        assert_eq!(vpage.continuation.as_deref(), Some("tok_videos_page_2"));
+
+        // 2. Channel Shorts shortsLockupViewModel + continuation
+        let shorts_json = serde_json::json!({
+            "contents": {
+                "twoColumnBrowseResultsRenderer": {
+                    "tabs": [{
+                        "tabRenderer": {
+                            "selected": true,
+                            "content": {
+                                "richGridRenderer": {
+                                    "contents": [
+                                        {
+                                            "richItemRenderer": {
+                                                "content": {
+                                                    "shortsLockupViewModel": {
+                                                        "entityId": "shorts-shelf-item-tFICnecuLQg",
+                                                        "onTap": {
+                                                            "innertubeCommand": {
+                                                                "reelWatchEndpoint": { "videoId": "tFICnecuLQg" }
+                                                            }
+                                                        },
+                                                        "overlayMetadata": {
+                                                            "primaryText": { "content": "Short Highlight Clip" },
+                                                            "secondRow": {
+                                                                "metadataParts": [{ "text": { "content": "1.2K views" } }]
+                                                            }
+                                                        },
+                                                        "thumbnailViewModel": {
+                                                            "thumbnailViewModel": {
+                                                                "image": { "sources": [{ "url": "https://i.ytimg.com/vi/tFICnecuLQg/oar3.jpg" }] }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        {
+                                            "continuationItemRenderer": {
+                                                "continuationEndpoint": {
+                                                    "continuationCommand": { "token": "tok_shorts_2" }
+                                                }
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    }]
+                }
+            }
+        })
+        .to_string();
+        let spage = parse_innertube_channel_videos_page_json(
+            &shorts_json,
+            &cid,
+            "Creator Name",
+            FeedKind::Shorts,
+        )
+        .expect("parse shorts page");
+        assert_eq!(spage.items.len(), 1);
+        assert_eq!(spage.items[0].video.id.as_str(), "tFICnecuLQg");
+        assert_eq!(spage.items[0].video.kind, FeedKind::Shorts);
+        assert_eq!(spage.items[0].video.channel_name, "Creator Name");
+        assert_eq!(spage.items[0].video.view_count, Some(1_200));
+        assert_eq!(spage.continuation.as_deref(), Some("tok_shorts_2"));
+
+        // 3. Channel Playlists & Podcasts lockupViewModel with badge video/episode counts + continuation
+        let playlists_json = serde_json::json!({
+            "contents": {
+                "twoColumnBrowseResultsRenderer": {
+                    "tabs": [{
+                        "tabRenderer": {
+                            "selected": true,
+                            "content": {
+                                "sectionListRenderer": {
+                                    "contents": [{
+                                        "itemSectionRenderer": {
+                                            "contents": [{
+                                                "gridRenderer": {
+                                                    "items": [
+                                                        {
+                                                            "lockupViewModel": {
+                                                                "contentId": "PLVflNnaHsFWQ",
+                                                                "contentType": "LOCKUP_CONTENT_TYPE_PLAYLIST",
+                                                                "contentImage": {
+                                                                    "collectionThumbnailViewModel": {
+                                                                        "primaryThumbnail": {
+                                                                            "thumbnailViewModel": {
+                                                                                "overlays": [{
+                                                                                    "thumbnailOverlayBadgeViewModel": {
+                                                                                        "thumbnailBadges": [{
+                                                                                            "thumbnailBadgeViewModel": { "text": "5 videos" }
+                                                                                        }]
+                                                                                    }
+                                                                                }]
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                },
+                                                                "metadata": {
+                                                                    "lockupMetadataViewModel": {
+                                                                        "title": { "content": "Conference 2026 Series" }
+                                                                    }
+                                                                }
+                                                            }
+                                                        },
+                                                        {
+                                                            "lockupViewModel": {
+                                                                "contentId": "PLrAXtmErZgOdP",
+                                                                "contentType": "LOCKUP_CONTENT_TYPE_PODCAST",
+                                                                "contentImage": {
+                                                                    "collectionThumbnailViewModel": {
+                                                                        "primaryThumbnail": {
+                                                                            "thumbnailViewModel": {
+                                                                                "overlays": [{
+                                                                                    "thumbnailOverlayBadgeViewModel": {
+                                                                                        "thumbnailBadges": [{
+                                                                                            "thumbnailBadgeViewModel": { "text": "452 episodes" }
+                                                                                        }]
+                                                                                    }
+                                                                                }]
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                },
+                                                                "metadata": {
+                                                                    "lockupMetadataViewModel": {
+                                                                        "title": { "content": "Full Podcast Archive" }
+                                                                    }
+                                                                }
+                                                            }
+                                                        },
+                                                        {
+                                                            "continuationItemRenderer": {
+                                                                "continuationEndpoint": {
+                                                                    "continuationCommand": { "token": "tok_pl_2" }
+                                                                }
+                                                            }
+                                                        }
+                                                    ]
+                                                }
+                                            }]
+                                        }
+                                    }]
+                                }
+                            }
+                        }
+                    }]
+                }
+            }
+        })
+        .to_string();
+        let ppage = parse_innertube_playlists_page_json(&playlists_json).expect("playlists page");
+        assert_eq!(ppage.items.len(), 2);
+        assert_eq!(ppage.items[0].id.as_str(), "PLVflNnaHsFWQ");
+        assert_eq!(ppage.items[0].item_count, 5);
+        assert_eq!(ppage.items[1].id.as_str(), "PLrAXtmErZgOdP");
+        assert_eq!(ppage.items[1].item_count, 452);
+        assert_eq!(ppage.continuation.as_deref(), Some("tok_pl_2"));
+
+        // 4. Remote Playlist (VL<playlistId>) 2026 pageHeaderRenderer + lockupViewModel
+        let pl_id = PlaylistId::try_new("PLVflNnaHsFWQ").expect("pl_id");
+        let remote_pl_json = serde_json::json!({
+            "header": {
+                "pageHeaderRenderer": {
+                    "pageTitle": "Conference 2026 Series",
+                    "content": {
+                        "pageHeaderViewModel": {
+                            "metadata": {
+                                "contentMetadataViewModel": {
+                                    "metadataRows": [
+                                        { "metadataParts": [{ "text": { "content": "Playlist" } }, { "text": { "content": "5 videos" } }] }
+                                    ]
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            "contents": {
+                "twoColumnBrowseResultsRenderer": {
+                    "tabs": [{
+                        "tabRenderer": {
+                            "selected": true,
+                            "content": {
+                                "sectionListRenderer": {
+                                    "contents": [{
+                                        "itemSectionRenderer": {
+                                            "contents": [{
+                                                "lockupViewModel": {
+                                                    "contentId": "nxrZ6Ybtyog",
+                                                    "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                                                    "metadata": {
+                                                        "lockupMetadataViewModel": {
+                                                            "title": { "content": "Session 1 Keynote" },
+                                                            "image": {
+                                                                "decoratedAvatarViewModel": {
+                                                                    "a11yLabel": "Go to channel Creator Name"
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }]
+                                        }
+                                    }]
+                                }
+                            }
+                        }
+                    }]
+                }
+            }
+        })
+        .to_string();
+        let rpl = parse_innertube_remote_playlist_page_json(&remote_pl_json, &pl_id, 0)
+            .expect("remote playlist page");
+        assert_eq!(rpl.summary.title, "Conference 2026 Series");
+        assert_eq!(rpl.summary.item_count, 5);
+        assert_eq!(rpl.entries.len(), 1);
+        assert_eq!(rpl.entries[0].video.channel_name, "Creator Name");
+
+        // 5. Channel Home extracts both videos and playlists
+        let home_data =
+            parse_innertube_channel_home_json(&playlists_json, &cid, "Creator Name").expect("home");
+        assert_eq!(home_data.playlists.len(), 2);
+
+        // 6. Streaming ureq agent constructs without global timeout
+        let _streaming = build_streaming_ureq_agent(None, None).expect("streaming ureq agent");
     }
 }

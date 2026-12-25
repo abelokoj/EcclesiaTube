@@ -26,11 +26,14 @@ use rustypipe::param::{ChannelVideoTab, Country};
 
 use crate::ExtractError;
 use crate::innertube_extra::{
-    ChannelAboutDetails, ChannelExtendedTab, ChannelExternalLink, ExploreCategory, LiveChatMode,
-    LiveChatPage, extract_browse_endpoint_from_resolve_url, extract_live_chat_continuation,
-    find_channel_tab_params, interleave_explore_videos, normalize_hashtag,
+    ChannelAboutDetails, ChannelExtendedTab, ChannelExternalLink, ChannelHomeData,
+    ChannelPlaylistsPage, ChannelPostsPage, ChannelVideosPage, ExploreCategory, LiveChatMode,
+    LiveChatPage, RemotePlaylistPage, extract_browse_endpoint_from_resolve_url,
+    extract_live_chat_continuation, find_channel_tab_params, interleave_explore_videos,
+    normalize_hashtag, parse_innertube_channel_home_json, parse_innertube_channel_videos_page_json,
     parse_innertube_community_posts_json, parse_innertube_heatmap_json,
-    parse_innertube_live_chat_json, parse_innertube_playlists_json,
+    parse_innertube_live_chat_json, parse_innertube_playlists_page_json,
+    parse_innertube_posts_page_json, parse_innertube_remote_playlist_page_json,
     parse_innertube_video_grid_json,
 };
 use crate::innertube_player::{
@@ -406,7 +409,7 @@ impl RustyPipeClient {
         self.fetch_explore(ExploreCategory::All, None, false)
     }
 
-    /// Fetches all public playlists belonging to `channel_id`.
+    /// Fetches all public playlists belonging to `channel_id` (first page).
     ///
     /// # Errors
     /// Returns [`MediaError`] on network or extraction failure.
@@ -414,6 +417,68 @@ impl RustyPipeClient {
         &self,
         channel_id: &ChannelId,
     ) -> Result<Vec<PlaylistSummary>, MediaError> {
+        Ok(self.fetch_channel_playlists_page(channel_id, None)?.items)
+    }
+
+    /// Fetches one paginated page of public playlists belonging to `channel_id`, parsing 2026
+    /// InnerTube `lockupViewModel` collections and returning the next continuation token.
+    ///
+    /// # Errors
+    /// Returns [`MediaError`] on network or extraction failure.
+    pub fn fetch_channel_playlists_page(
+        &self,
+        channel_id: &ChannelId,
+        continuation: Option<&str>,
+    ) -> Result<ChannelPlaylistsPage, MediaError> {
+        const DEFAULT_PLAYLISTS_PARAMS: &str = "EglwbGF5bGlzdHPyBgoKCEIGCgIQaCIA";
+
+        let raw_page = self.runtime.block_on(async {
+            let query = self.client.query();
+            if let Some(tok) = continuation.map(str::trim).filter(|s| !s.is_empty()) {
+                let body = serde_json::json!({ "continuation": tok });
+                let raw = query
+                    .raw(ClientType::Desktop, "browse", &body)
+                    .await
+                    .map_err(map_rustypipe_error)?;
+                return parse_innertube_playlists_page_json(&raw);
+            }
+
+            let direct_body = serde_json::json!({
+                "browseId": channel_id.as_str(),
+                "params": DEFAULT_PLAYLISTS_PARAMS,
+            });
+            if let Ok(raw) = query.raw(ClientType::Desktop, "browse", &direct_body).await
+                && let Ok(page) = parse_innertube_playlists_page_json(&raw)
+                && !page.items.is_empty()
+            {
+                return Ok(page);
+            }
+
+            let home_body = serde_json::json!({ "browseId": channel_id.as_str() });
+            if let Ok(home) = query.raw(ClientType::Desktop, "browse", &home_body).await
+                && let Some(params) =
+                    find_channel_tab_params(&home, &["Playlists"], &["/playlists"])
+            {
+                let tab_body = serde_json::json!({
+                    "browseId": channel_id.as_str(),
+                    "params": params,
+                });
+                let raw = query
+                    .raw(ClientType::Desktop, "browse", &tab_body)
+                    .await
+                    .map_err(map_rustypipe_error)?;
+                return parse_innertube_playlists_page_json(&raw);
+            }
+
+            Ok(ChannelPlaylistsPage::default())
+        });
+
+        if let Ok(page) = raw_page
+            && (!page.items.is_empty() || continuation.is_some())
+        {
+            return Ok(page);
+        }
+
         let channel = self
             .runtime
             .block_on(async {
@@ -423,12 +488,214 @@ impl RustyPipeClient {
                     .await
             })
             .map_err(map_rustypipe_error)?;
-        Ok(channel
+        Ok(ChannelPlaylistsPage {
+            items: channel
+                .content
+                .items
+                .into_iter()
+                .filter_map(map_playlist_item)
+                .collect(),
+            continuation: channel.content.ctoken,
+        })
+    }
+
+    /// Fetches featured videos, shorts, and playlists from a channel's `Home` tab.
+    ///
+    /// # Errors
+    /// Returns [`MediaError`] on network or extraction failure.
+    pub fn fetch_channel_home(
+        &self,
+        channel_id: &ChannelId,
+        channel_name_hint: Option<&str>,
+    ) -> Result<ChannelHomeData, MediaError> {
+        const DEFAULT_HOME_PARAMS: &str = "EghmZWF0dXJlZPIGBAoCMgA%3D";
+        self.runtime.block_on(async {
+            let query = self.client.query();
+            let featured_body = serde_json::json!({
+                "browseId": channel_id.as_str(),
+                "params": DEFAULT_HOME_PARAMS,
+            });
+            let raw = match query
+                .raw(ClientType::Desktop, "browse", &featured_body)
+                .await
+            {
+                Ok(r) => r,
+                Err(_) => {
+                    let plain_body = serde_json::json!({ "browseId": channel_id.as_str() });
+                    query
+                        .raw(ClientType::Desktop, "browse", &plain_body)
+                        .await
+                        .map_err(map_rustypipe_error)?
+                }
+            };
+            let resolved_name = channel_name_hint
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .or_else(|| extract_channel_title_from_browse(&raw))
+                .unwrap_or_default();
+            parse_innertube_channel_home_json(&raw, channel_id, &resolved_name)
+        })
+    }
+
+    /// Fetches one paginated page of a channel's `Videos`, `Shorts`, or `Live` tab using live
+    /// 2026 InnerTube schemas (`lockupViewModel`, `shortsLockupViewModel`, and legacy renderers)
+    /// with continuation support for loading every video published by the creator.
+    ///
+    /// # Errors
+    /// Returns [`MediaError`] on network or extraction failure.
+    pub fn fetch_channel_tab_page(
+        &self,
+        channel_id: &ChannelId,
+        channel_name_hint: Option<&str>,
+        kind: FeedKind,
+        continuation: Option<&str>,
+    ) -> Result<ChannelVideosPage, MediaError> {
+        const DEFAULT_VIDEOS_PARAMS: &str = "EgZ2aWRlb3PyBgQKAjoA";
+        const DEFAULT_SHORTS_PARAMS: &str = "EgZzaG9ydHPyBgUKA5oBAA%3D%3D";
+        const DEFAULT_LIVE_PARAMS: &str = "EgdzdHJlYW1z8gYECgJ6AA%3D%3D";
+
+        if kind == FeedKind::Posts {
+            let posts_page = self.fetch_channel_posts_page(channel_id, continuation)?;
+            let items = posts_page
+                .items
+                .into_iter()
+                .filter_map(|post| {
+                    let mut video = post.attached_video?;
+                    video.kind = FeedKind::Posts;
+                    Some(FeedItem {
+                        video,
+                        feed_kind: FeedKind::Posts,
+                    })
+                })
+                .collect();
+            return Ok(ChannelVideosPage {
+                items,
+                continuation: posts_page.continuation,
+            });
+        }
+
+        let (default_params, tab_titles, tab_suffixes, rp_tab): (
+            &str,
+            &[&str],
+            &[&str],
+            ChannelVideoTab,
+        ) = match kind {
+            FeedKind::Videos => (
+                DEFAULT_VIDEOS_PARAMS,
+                &["Videos"],
+                &["/videos"],
+                ChannelVideoTab::Videos,
+            ),
+            FeedKind::Shorts => (
+                DEFAULT_SHORTS_PARAMS,
+                &["Shorts"],
+                &["/shorts"],
+                ChannelVideoTab::Shorts,
+            ),
+            FeedKind::Live => (
+                DEFAULT_LIVE_PARAMS,
+                &["Live"],
+                &["/streams", "/live"],
+                ChannelVideoTab::Live,
+            ),
+            FeedKind::Posts => unreachable!(),
+        };
+
+        let hint = channel_name_hint.map(str::trim).unwrap_or("");
+        let raw_page = self.runtime.block_on(async {
+            let query = self.client.query();
+            if let Some(tok) = continuation.map(str::trim).filter(|s| !s.is_empty()) {
+                let body = serde_json::json!({ "continuation": tok });
+                let raw = query
+                    .raw(ClientType::Desktop, "browse", &body)
+                    .await
+                    .map_err(map_rustypipe_error)?;
+                return parse_innertube_channel_videos_page_json(&raw, channel_id, hint, kind);
+            }
+
+            let direct_body = serde_json::json!({
+                "browseId": channel_id.as_str(),
+                "params": default_params,
+            });
+            if let Ok(raw) = query.raw(ClientType::Desktop, "browse", &direct_body).await {
+                let resolved_name = if !hint.is_empty() {
+                    hint.to_owned()
+                } else {
+                    extract_channel_title_from_browse(&raw).unwrap_or_default()
+                };
+                if let Ok(page) =
+                    parse_innertube_channel_videos_page_json(&raw, channel_id, &resolved_name, kind)
+                    && !page.items.is_empty()
+                {
+                    return Ok(page);
+                }
+            }
+
+            let home_body = serde_json::json!({ "browseId": channel_id.as_str() });
+            if let Ok(home) = query.raw(ClientType::Desktop, "browse", &home_body).await
+                && let Some(params) = find_channel_tab_params(&home, tab_titles, tab_suffixes)
+            {
+                let tab_body = serde_json::json!({
+                    "browseId": channel_id.as_str(),
+                    "params": params,
+                });
+                let raw = query
+                    .raw(ClientType::Desktop, "browse", &tab_body)
+                    .await
+                    .map_err(map_rustypipe_error)?;
+                let resolved_name = if !hint.is_empty() {
+                    hint.to_owned()
+                } else {
+                    extract_channel_title_from_browse(&raw)
+                        .or_else(|| extract_channel_title_from_browse(&home))
+                        .unwrap_or_default()
+                };
+                return parse_innertube_channel_videos_page_json(
+                    &raw,
+                    channel_id,
+                    &resolved_name,
+                    kind,
+                );
+            }
+
+            Ok(ChannelVideosPage::default())
+        });
+
+        if let Ok(page) = raw_page
+            && (!page.items.is_empty() || continuation.is_some())
+        {
+            return Ok(page);
+        }
+
+        let channel = self
+            .runtime
+            .block_on(async {
+                self.client
+                    .query()
+                    .channel_videos_tab(channel_id.as_str(), rp_tab)
+                    .await
+            })
+            .map_err(map_rustypipe_error)?;
+
+        let fallback = (channel_id.clone(), channel.name);
+        let items = channel
             .content
             .items
             .into_iter()
-            .filter_map(map_playlist_item)
-            .collect())
+            .filter_map(|item| {
+                let mut video = map_video_item(item, Some(&fallback))?;
+                video.kind = kind;
+                Some(FeedItem {
+                    video,
+                    feed_kind: kind,
+                })
+            })
+            .collect();
+        Ok(ChannelVideosPage {
+            items,
+            continuation: channel.content.ctoken,
+        })
     }
 
     /// Searches inside a specific channel's uploads.
@@ -554,7 +821,7 @@ impl RustyPipeClient {
         })
     }
 
-    /// Fetches public community posts from `channel_id`'s Posts/Community tab.
+    /// Fetches public community posts from `channel_id`'s Posts/Community tab (first page).
     ///
     /// # Errors
     /// Returns [`MediaError`] on network or JSON parsing failure.
@@ -562,11 +829,43 @@ impl RustyPipeClient {
         &self,
         channel_id: &ChannelId,
     ) -> Result<Vec<CommunityPost>, MediaError> {
-        const DEFAULT_POSTS_PARAMS: &str = "EgVwb3N0c_IGBAoCEgA%3D";
+        Ok(self.fetch_channel_posts_page(channel_id, None)?.items)
+    }
+
+    /// Fetches one paginated page of public community posts from `channel_id`'s Posts tab.
+    ///
+    /// # Errors
+    /// Returns [`MediaError`] on network or JSON parsing failure.
+    pub fn fetch_channel_posts_page(
+        &self,
+        channel_id: &ChannelId,
+        continuation: Option<&str>,
+    ) -> Result<ChannelPostsPage, MediaError> {
+        const DEFAULT_POSTS_PARAMS: &str = "EgVwb3N0c_IGBAoCSgA%3D";
         self.runtime.block_on(async {
             let query = self.client.query();
+            if let Some(tok) = continuation.map(str::trim).filter(|s| !s.is_empty()) {
+                let body = serde_json::json!({ "continuation": tok });
+                let raw = query
+                    .raw(ClientType::Desktop, "browse", &body)
+                    .await
+                    .map_err(map_rustypipe_error)?;
+                return parse_innertube_posts_page_json(&raw, Some(channel_id));
+            }
+
+            let direct_body = serde_json::json!({
+                "browseId": channel_id.as_str(),
+                "params": DEFAULT_POSTS_PARAMS,
+            });
+            if let Ok(raw) = query.raw(ClientType::Desktop, "browse", &direct_body).await
+                && let Ok(page) = parse_innertube_posts_page_json(&raw, Some(channel_id))
+                && !page.items.is_empty()
+            {
+                return Ok(page);
+            }
+
             let home_body = serde_json::json!({ "browseId": channel_id.as_str() });
-            let params = query
+            let Some(params) = query
                 .raw(ClientType::Desktop, "browse", &home_body)
                 .await
                 .ok()
@@ -577,7 +876,9 @@ impl RustyPipeClient {
                         &["/posts", "/community"],
                     )
                 })
-                .unwrap_or_else(|| DEFAULT_POSTS_PARAMS.to_owned());
+            else {
+                return Ok(ChannelPostsPage::default());
+            };
 
             let posts_body = serde_json::json!({
                 "browseId": channel_id.as_str(),
@@ -587,7 +888,7 @@ impl RustyPipeClient {
                 .raw(ClientType::Desktop, "browse", &posts_body)
                 .await
                 .map_err(map_rustypipe_error)?;
-            parse_innertube_community_posts_json(&raw, Some(channel_id))
+            parse_innertube_posts_page_json(&raw, Some(channel_id))
         })
     }
 
@@ -697,19 +998,44 @@ impl RustyPipeClient {
         channel_id: &ChannelId,
         tab: ChannelExtendedTab,
     ) -> Result<Vec<PlaylistSummary>, MediaError> {
+        Ok(self
+            .fetch_channel_extended_tab_page(channel_id, tab, None)?
+            .items)
+    }
+
+    /// Fetches one paginated page of playlist collections from a channel's `Releases` or
+    /// `Podcasts` tab with continuation support.
+    ///
+    /// # Errors
+    /// Returns [`MediaError`] on network or parse failure.
+    pub fn fetch_channel_extended_tab_page(
+        &self,
+        channel_id: &ChannelId,
+        tab: ChannelExtendedTab,
+        continuation: Option<&str>,
+    ) -> Result<ChannelPlaylistsPage, MediaError> {
         let (titles, suffixes): (&[&str], &[&str]) = match tab {
             ChannelExtendedTab::Releases => (&["Releases"], &["/releases"]),
             ChannelExtendedTab::Podcasts => (&["Podcasts"], &["/podcasts"]),
         };
         self.runtime.block_on(async {
             let query = self.client.query();
+            if let Some(tok) = continuation.map(str::trim).filter(|s| !s.is_empty()) {
+                let body = serde_json::json!({ "continuation": tok });
+                let raw = query
+                    .raw(ClientType::Desktop, "browse", &body)
+                    .await
+                    .map_err(map_rustypipe_error)?;
+                return parse_innertube_playlists_page_json(&raw);
+            }
+
             let home_body = serde_json::json!({ "browseId": channel_id.as_str() });
             let home = query
                 .raw(ClientType::Desktop, "browse", &home_body)
                 .await
                 .map_err(map_rustypipe_error)?;
             let Some(params) = find_channel_tab_params(&home, titles, suffixes) else {
-                return Ok(Vec::new());
+                return Ok(ChannelPlaylistsPage::default());
             };
             let tab_body = serde_json::json!({
                 "browseId": channel_id.as_str(),
@@ -719,7 +1045,39 @@ impl RustyPipeClient {
                 .raw(ClientType::Desktop, "browse", &tab_body)
                 .await
                 .map_err(map_rustypipe_error)?;
-            parse_innertube_playlists_json(&raw)
+            parse_innertube_playlists_page_json(&raw)
+        })
+    }
+
+    /// Fetches one paginated page of a remote public playlist (`VL<playlistId>`) supporting
+    /// both 2026 `lockupViewModel` and legacy `playlistVideoRenderer` schemas.
+    ///
+    /// # Errors
+    /// Returns [`MediaError`] on network or parse failure.
+    pub fn fetch_playlist_page(
+        &self,
+        playlist_id: &PlaylistId,
+        continuation: Option<&str>,
+        start_index: usize,
+    ) -> Result<RemotePlaylistPage, MediaError> {
+        self.runtime.block_on(async {
+            let query = self.client.query();
+            let body = if let Some(tok) = continuation.map(str::trim).filter(|s| !s.is_empty()) {
+                serde_json::json!({ "continuation": tok })
+            } else {
+                let raw_id = playlist_id.as_str();
+                let browse_id = if raw_id.starts_with("VL") {
+                    raw_id.to_owned()
+                } else {
+                    format!("VL{raw_id}")
+                };
+                serde_json::json!({ "browseId": browse_id })
+            };
+            let raw = query
+                .raw(ClientType::Desktop, "browse", &body)
+                .await
+                .map_err(map_rustypipe_error)?;
+            parse_innertube_remote_playlist_page_json(&raw, playlist_id, start_index)
         })
     }
 
@@ -909,52 +1267,9 @@ impl MediaSource for RustyPipeClient {
         channel_id: &ChannelId,
         kind: FeedKind,
     ) -> Result<Vec<FeedItem>, MediaError> {
-        let tab = match kind {
-            FeedKind::Videos => ChannelVideoTab::Videos,
-            FeedKind::Shorts => ChannelVideoTab::Shorts,
-            FeedKind::Live => ChannelVideoTab::Live,
-            FeedKind::Posts => {
-                let posts = self.fetch_channel_posts(channel_id)?;
-                let items = posts
-                    .into_iter()
-                    .filter_map(|post| {
-                        let mut video = post.attached_video?;
-                        video.kind = FeedKind::Posts;
-                        Some(FeedItem {
-                            video,
-                            feed_kind: FeedKind::Posts,
-                        })
-                    })
-                    .collect();
-                return Ok(items);
-            }
-        };
-
-        let channel = self
-            .runtime
-            .block_on(async {
-                self.client
-                    .query()
-                    .channel_videos_tab(channel_id.as_str(), tab)
-                    .await
-            })
-            .map_err(map_rustypipe_error)?;
-
-        let fallback = (channel_id.clone(), channel.name);
-        let items = channel
-            .content
-            .items
-            .into_iter()
-            .filter_map(|item| {
-                let mut video = map_video_item(item, Some(&fallback))?;
-                video.kind = kind;
-                Some(FeedItem {
-                    video,
-                    feed_kind: kind,
-                })
-            })
-            .collect();
-        Ok(items)
+        Ok(self
+            .fetch_channel_tab_page(channel_id, None, kind, None)?
+            .items)
     }
 
     fn search(
@@ -1034,6 +1349,32 @@ impl MediaSource for RustyPipeClient {
         &self,
         playlist_id: &PlaylistId,
     ) -> Result<(PlaylistSummary, Vec<PlaylistEntry>), MediaError> {
+        if let Ok(first_page) = self.fetch_playlist_page(playlist_id, None, 0)
+            && !first_page.entries.is_empty()
+        {
+            let mut summary = first_page.summary;
+            let mut entries = first_page.entries;
+            let mut next_tok = first_page.continuation;
+            let mut extra_pages = 0usize;
+            while let Some(tok) = next_tok.take() {
+                if extra_pages >= 4 {
+                    break;
+                }
+                extra_pages += 1;
+                match self.fetch_playlist_page(playlist_id, Some(&tok), entries.len()) {
+                    Ok(page) if !page.entries.is_empty() => {
+                        entries.extend(page.entries);
+                        next_tok = page.continuation;
+                    }
+                    _ => break,
+                }
+            }
+            if summary.item_count < entries.len() {
+                summary.item_count = entries.len();
+            }
+            return Ok((summary, entries));
+        }
+
         let mut playlist = self
             .runtime
             .block_on(async {
@@ -1425,6 +1766,26 @@ pub fn map_video_details(
         playability: VideoPlayability::Playable,
         related,
     })
+}
+
+fn extract_channel_title_from_browse(raw: &str) -> Option<String> {
+    let root: serde_json::Value = serde_json::from_str(raw).ok()?;
+    for ptr in [
+        "/metadata/channelMetadataRenderer/title",
+        "/header/pageHeaderRenderer/pageTitle",
+        "/header/c4TabbedHeaderRenderer/title",
+        "/microformat/microformatDataRenderer/title",
+    ] {
+        if let Some(title) = root
+            .pointer(ptr)
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(title.to_owned());
+        }
+    }
+    None
 }
 
 fn map_channel_details<T>(

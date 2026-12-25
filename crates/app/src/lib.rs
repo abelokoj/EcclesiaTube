@@ -151,6 +151,28 @@ fn mount_shell(store: AppStore) -> impl IntoElement {
                                 .h_full()
                                 .overflow_hidden()
                                 .bg(move || theme().background)
+                                .on_wheel(move |ev: &WheelEvent| {
+                                    if (ev.modifiers.ctrl || ev.modifiers.cmd)
+                                        && store.is_grid_zoom_route()
+                                    {
+                                        let (_, dy) = ev.delta.xy();
+                                        if dy < -0.01 {
+                                            store.adjust_grid_zoom(10);
+                                        } else if dy > 0.01 {
+                                            store.adjust_grid_zoom(-10);
+                                        }
+                                    }
+                                })
+                                .on_pinch(move |ev: &PinchEvent| {
+                                    if store.is_grid_zoom_route() {
+                                        let delta = ev.delta.0;
+                                        if delta > 0.02 {
+                                            store.adjust_grid_zoom(10);
+                                        } else if delta < -0.02 {
+                                            store.adjust_grid_zoom(-10);
+                                        }
+                                    }
+                                })
                                 .child(dynamic(move || match store.current_route() {
                                     AppRoute::Subscriptions => {
                                         subscriptions_view(store).into_element()
@@ -519,6 +541,39 @@ mod tests {
         .map_err(|e| e.to_string())?;
         expanded_modern.wait_for("Subscription folders")?;
         assert!(expanded_modern.shows("Ctrl+K"));
+        Ok(())
+    }
+
+    #[component]
+    fn TestGridZoomAndChannelHomeApp() -> impl IntoElement {
+        let store = AppStore::new(true);
+        assert_eq!(store.grid_zoom_percent(), 100);
+        store.adjust_grid_zoom(20);
+        assert_eq!(store.grid_zoom_percent(), 120);
+        assert!((store.grid_card_width_px(300.0) - 360.0).abs() < 0.5);
+        store.adjust_grid_zoom(-40);
+        assert_eq!(store.grid_zoom_percent(), 80);
+        assert!((store.grid_card_width_px(300.0) - 240.0).abs() < 0.5);
+        store.reset_grid_zoom();
+        assert_eq!(store.grid_zoom_percent(), 100);
+        let cid = ecclesia_tube_core::ChannelId::try_new("UC_ecclesia_open_study")
+            .expect("valid channel id");
+        store.open_channel(cid, Some("Open Systems Lab".to_owned()));
+        mount_shell(store)
+    }
+
+    #[test]
+    fn headless_grid_zoom_and_channel_home_tab_mount_cleanly() -> Result<(), String> {
+        let mut app = Headless::start(desktop_config(Root::of::<TestGridZoomAndChannelHomeApp>()))
+            .map_err(|e| e.to_string())?;
+        app.wait_for("Open Systems Lab")?;
+        assert!(app.shows("Home"));
+        assert!(app.shows("Videos"));
+        assert!(app.shows("Shorts"));
+        assert!(app.shows("Live"));
+        assert!(app.shows("Playlists"));
+        assert!(app.shows("Podcasts"));
+        assert!(app.shows("Releases"));
         Ok(())
     }
 }

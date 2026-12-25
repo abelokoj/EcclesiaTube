@@ -1133,6 +1133,9 @@ pub struct UiVideoCardExtras<'a> {
     pub in_playlist: bool,
     /// Hide the uploader channel name (Parental / Distraction-Free privacy).
     pub hide_uploader_name: bool,
+    /// Optional reactive card width provider in logical pixels (drives live `Ctrl+=`/`Ctrl+-`/
+    /// `Ctrl+Wheel` grid zoom across multi-video views).
+    pub card_width_px: Option<Box<dyn Fn() -> f32>>,
     /// Insert video next in the Ephemeral Watch Queue.
     pub on_play_next: Option<Box<dyn Fn()>>,
     /// Open the multi-playlist Add-to-Playlist picker modal for this video.
@@ -1234,9 +1237,28 @@ pub fn ui_video_card_rich(
     let cb_watched = extras.on_toggle_watched.map(std::rc::Rc::from);
     let cb_dismiss = extras.on_dismiss.map(std::rc::Rc::from);
     let cb_hide_ch = extras.on_hide_channel.map(std::rc::Rc::from);
+    let card_width_rc: Option<std::rc::Rc<dyn Fn() -> f32>> =
+        extras.card_width_px.map(std::rc::Rc::from);
+    let thumb_width_rc = card_width_rc.clone();
 
-    view()
-        .w(px(284.0))
+    let card_base = view();
+    let card_sized = if let Some(width_fn) = card_width_rc {
+        card_base.w(move || Length::from(px(width_fn())))
+    } else {
+        card_base.w(px(284.0))
+    };
+
+    let thumb_base = button()
+        .accessibility_label(display_title.clone())
+        .on_press(on_watch)
+        .w_full();
+    let thumb_sized = if let Some(width_fn) = thumb_width_rc {
+        thumb_base.h(move || Length::from(px((width_fn() * 9.0 / 16.0).round())))
+    } else {
+        thumb_base.h(px(160.0))
+    };
+
+    card_sized
         .rounded_lg()
         .border_1()
         .border_color(move || theme().border)
@@ -1257,11 +1279,7 @@ pub fn ui_video_card_rich(
         })
         // 16:9 Pure-black video thumbnail frame
         .child(
-            button()
-                .accessibility_label(display_title.clone())
-                .on_press(on_watch)
-                .w_full()
-                .h(px(160.0))
+            thumb_sized
                 .bg(move || {
                     theme()
                         .color("video-stage")

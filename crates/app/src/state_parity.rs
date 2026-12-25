@@ -32,7 +32,8 @@ use ecclesia_tube_enrich::{
     previous_chapter_start,
 };
 use ecclesia_tube_extract::{
-    ExploreCategory, LiveChatMode, build_ureq_agent, format_proxy_uri, probe_agent_connectivity,
+    ChannelExtendedTab, ExploreCategory, LiveChatMode, build_streaming_ureq_agent,
+    build_ureq_agent, format_proxy_uri, probe_agent_connectivity,
 };
 use ecclesia_tube_packs::{
     BinarySearchPolicy, PackManager, UpdateCheckPolicy, UpdateCheckResult, UpdateChecker,
@@ -139,8 +140,8 @@ impl AppStore {
         let settings = self.settings.get_untracked();
         let packs_root = self.packs_dir.with(|d| d.clone());
         let proxy_url = format_proxy_uri(&settings.proxy, None);
-        let Ok(agent) = build_ureq_agent(Some(&settings.proxy), None, Duration::from_secs(30))
-            .or_else(|_| build_ureq_agent(None, None, Duration::from_secs(30)))
+        let Ok(agent) = build_streaming_ureq_agent(Some(&settings.proxy), None)
+            .or_else(|_| build_streaming_ureq_agent(None, None))
         else {
             return;
         };
@@ -1202,9 +1203,27 @@ impl AppStore {
             ShortcutAction::NextTab => self.cycle_tab(true),
             ShortcutAction::PrevTab => self.cycle_tab(false),
             ShortcutAction::ReopenClosedTab => self.reopen_closed_tab(),
-            ShortcutAction::ZoomIn => self.adjust_ui_scale(10),
-            ShortcutAction::ZoomOut => self.adjust_ui_scale(-10),
-            ShortcutAction::ZoomReset => self.reset_ui_scale(),
+            ShortcutAction::ZoomIn => {
+                if self.is_grid_zoom_route() {
+                    self.adjust_grid_zoom(10);
+                } else {
+                    self.adjust_ui_scale(10);
+                }
+            }
+            ShortcutAction::ZoomOut => {
+                if self.is_grid_zoom_route() {
+                    self.adjust_grid_zoom(-10);
+                } else {
+                    self.adjust_ui_scale(-10);
+                }
+            }
+            ShortcutAction::ZoomReset => {
+                if self.is_grid_zoom_route() {
+                    self.reset_grid_zoom();
+                } else {
+                    self.reset_ui_scale();
+                }
+            }
             ShortcutAction::MarkWatched => {
                 if let Some(vid) = self.watch_video.get_untracked() {
                     self.toggle_video_watched(&vid.summary);
@@ -2783,12 +2802,15 @@ impl AppStore {
     }
 
     // =========================================================================
-    // 13. CHANNEL EXTENDED TABS (PLAYLISTS/POSTS/RELEASES/PODCASTS/ABOUT) & SEARCH
+    // 13. CHANNEL EXTENDED TABS (HOME/VIDEOS/SHORTS/LIVE/PLAYLISTS/POSTS/RELEASES/PODCASTS/ABOUT)
     // =========================================================================
 
-    /// Switches the active Channel page tab and fetches live data for that tab on demand.
+    /// Switches the active Channel page tab and fetches live 2026 InnerTube data + pagination
+    /// token for that tab on demand.
     pub(crate) fn select_channel_extra_tab(&self, tab: ChannelExtraTab) {
         self.channel_extra_tab.set(tab);
+        self.channel_loading_all.set(false);
+        self.channel_loading_more.set(false);
         match tab {
             ChannelExtraTab::Videos => self.channel_tab.set(FeedKind::Videos),
             ChannelExtraTab::Shorts => self.channel_tab.set(FeedKind::Shorts),
@@ -2799,78 +2821,138 @@ impl AppStore {
         if self.is_in_memory {
             return;
         }
-        let Some(cid) = self
-            .active_channel
-            .with_untracked(|c| c.as_ref().map(|d| d.summary.id.clone()))
-        else {
+        let Some((cid, cname)) = self.active_channel.with_untracked(|c| {
+            c.as_ref()
+                .map(|d| (d.summary.id.clone(), d.summary.name.clone()))
+        }) else {
             return;
         };
         let Some(router) = self.router_arc() else {
             return;
         };
         let generation = self.channel_gen.get_untracked();
+        let tab_gen = self.channel_tab_gen.get_untracked().wrapping_add(1);
+        self.channel_tab_gen.set(tab_gen);
         self.channel_loading.set(true);
         let this = *self;
         self.spawn_on_root(async move {
             match tab {
+                ChannelExtraTab::Home => {
+                    let res = blocking(move || router.fetch_channel_home(&cid, Some(&cname))).await;
+                    if this.channel_gen.get_untracked() != generation
+                        || this.channel_tab_gen.get_untracked() != tab_gen
+                    {
+                        return;
+                    }
+                    this.channel_loading.set(false);
+                    if let Ok(Ok(home)) = res {
+                        let ids: Vec<VideoId> =
+                            home.videos.iter().take(24).map(|v| v.id.clone()).collect();
+                        this.channel_home_videos.set(home.videos);
+                        this.channel_home_playlists.set(home.playlists);
+                        this.prefetch_dearrow_for_videos(&ids);
+                    }
+                }
                 ChannelExtraTab::Videos | ChannelExtraTab::Shorts | ChannelExtraTab::Live => {
                     let kind = match tab {
                         ChannelExtraTab::Shorts => FeedKind::Shorts,
                         ChannelExtraTab::Live => FeedKind::Live,
                         _ => FeedKind::Videos,
                     };
-                    let res = blocking(move || router.fetch_channel_feed(&cid, kind)).await;
-                    if this.channel_gen.get_untracked() != generation {
+                    let res = blocking(move || {
+                        router.fetch_channel_tab_page(&cid, Some(&cname), kind, None)
+                    })
+                    .await;
+                    if this.channel_gen.get_untracked() != generation
+                        || this.channel_tab_gen.get_untracked() != tab_gen
+                    {
                         return;
                     }
                     this.channel_loading.set(false);
-                    if let Ok(Ok(items)) = res {
-                        this.channel_feed_items.set(items);
+                    if let Ok(Ok(page)) = res {
+                        let ids: Vec<VideoId> = page
+                            .items
+                            .iter()
+                            .take(24)
+                            .map(|f| f.video.id.clone())
+                            .collect();
+                        this.channel_continuation.set(page.continuation);
+                        this.channel_feed_items.set(page.items);
+                        this.prefetch_dearrow_for_videos(&ids);
                     }
                 }
                 ChannelExtraTab::Playlists => {
-                    let res = blocking(move || router.fetch_channel_playlists(&cid)).await;
-                    if this.channel_gen.get_untracked() != generation {
+                    let res =
+                        blocking(move || router.fetch_channel_playlists_page(&cid, None)).await;
+                    if this.channel_gen.get_untracked() != generation
+                        || this.channel_tab_gen.get_untracked() != tab_gen
+                    {
                         return;
                     }
                     this.channel_loading.set(false);
-                    if let Ok(Ok(pls)) = res {
-                        this.channel_playlists.set(pls);
+                    if let Ok(Ok(page)) = res {
+                        this.channel_playlists_continuation.set(page.continuation);
+                        this.channel_playlists.set(page.items);
                     }
                 }
                 ChannelExtraTab::Posts => {
-                    let res = blocking(move || router.fetch_channel_posts(&cid)).await;
-                    if this.channel_gen.get_untracked() != generation {
+                    let res = blocking(move || router.fetch_channel_posts_page(&cid, None)).await;
+                    if this.channel_gen.get_untracked() != generation
+                        || this.channel_tab_gen.get_untracked() != tab_gen
+                    {
                         return;
                     }
                     this.channel_loading.set(false);
-                    if let Ok(Ok(posts)) = res {
-                        this.channel_posts.set(posts);
+                    if let Ok(Ok(page)) = res {
+                        this.channel_posts_continuation.set(page.continuation);
+                        this.channel_posts.set(page.items);
                     }
                 }
                 ChannelExtraTab::Releases => {
-                    let res = blocking(move || router.fetch_channel_releases(&cid)).await;
-                    if this.channel_gen.get_untracked() != generation {
+                    let res = blocking(move || {
+                        router.fetch_channel_extended_tab_page(
+                            &cid,
+                            ChannelExtendedTab::Releases,
+                            None,
+                        )
+                    })
+                    .await;
+                    if this.channel_gen.get_untracked() != generation
+                        || this.channel_tab_gen.get_untracked() != tab_gen
+                    {
                         return;
                     }
                     this.channel_loading.set(false);
-                    if let Ok(Ok(items)) = res {
-                        this.channel_releases.set(items);
+                    if let Ok(Ok(page)) = res {
+                        this.channel_releases_continuation.set(page.continuation);
+                        this.channel_releases.set(page.items);
                     }
                 }
                 ChannelExtraTab::Podcasts => {
-                    let res = blocking(move || router.fetch_channel_podcasts(&cid)).await;
-                    if this.channel_gen.get_untracked() != generation {
+                    let res = blocking(move || {
+                        router.fetch_channel_extended_tab_page(
+                            &cid,
+                            ChannelExtendedTab::Podcasts,
+                            None,
+                        )
+                    })
+                    .await;
+                    if this.channel_gen.get_untracked() != generation
+                        || this.channel_tab_gen.get_untracked() != tab_gen
+                    {
                         return;
                     }
                     this.channel_loading.set(false);
-                    if let Ok(Ok(items)) = res {
-                        this.channel_podcasts.set(items);
+                    if let Ok(Ok(page)) = res {
+                        this.channel_podcasts_continuation.set(page.continuation);
+                        this.channel_podcasts.set(page.items);
                     }
                 }
                 ChannelExtraTab::About => {
                     let res = blocking(move || router.fetch_channel_about(&cid)).await;
-                    if this.channel_gen.get_untracked() != generation {
+                    if this.channel_gen.get_untracked() != generation
+                        || this.channel_tab_gen.get_untracked() != tab_gen
+                    {
                         return;
                     }
                     this.channel_loading.set(false);
@@ -2878,6 +2960,341 @@ impl AppStore {
                         this.channel_about.set(Some(about));
                     }
                 }
+            }
+        });
+    }
+
+    /// Returns whether the currently active Channel page tab has a continuation token to load more.
+    #[must_use]
+    pub(crate) fn active_channel_tab_has_more(&self) -> bool {
+        match self.channel_extra_tab.get() {
+            ChannelExtraTab::Videos | ChannelExtraTab::Shorts | ChannelExtraTab::Live => {
+                self.channel_continuation.with(Option::is_some)
+            }
+            ChannelExtraTab::Playlists => self.channel_playlists_continuation.with(Option::is_some),
+            ChannelExtraTab::Posts => self.channel_posts_continuation.with(Option::is_some),
+            ChannelExtraTab::Releases => self.channel_releases_continuation.with(Option::is_some),
+            ChannelExtraTab::Podcasts => self.channel_podcasts_continuation.with(Option::is_some),
+            ChannelExtraTab::Home | ChannelExtraTab::About => false,
+        }
+    }
+
+    fn active_channel_continuation_untracked(&self, tab: ChannelExtraTab) -> Option<String> {
+        match tab {
+            ChannelExtraTab::Videos | ChannelExtraTab::Shorts | ChannelExtraTab::Live => {
+                self.channel_continuation.get_untracked()
+            }
+            ChannelExtraTab::Playlists => self.channel_playlists_continuation.get_untracked(),
+            ChannelExtraTab::Posts => self.channel_posts_continuation.get_untracked(),
+            ChannelExtraTab::Releases => self.channel_releases_continuation.get_untracked(),
+            ChannelExtraTab::Podcasts => self.channel_podcasts_continuation.get_untracked(),
+            ChannelExtraTab::Home | ChannelExtraTab::About => None,
+        }
+    }
+
+    /// Loads the next continuation page for the active Channel tab (`Videos`, `Shorts`, `Live`,
+    /// `Playlists`, `Posts`, `Releases`, or `Podcasts`).
+    pub(crate) fn load_more_channel_items(&self) {
+        if self.is_in_memory || self.channel_loading_more.get_untracked() {
+            return;
+        }
+        let tab = self.channel_extra_tab.get_untracked();
+        let Some(token) = self.active_channel_continuation_untracked(tab) else {
+            return;
+        };
+        let Some((cid, cname)) = self.active_channel.with_untracked(|c| {
+            c.as_ref()
+                .map(|d| (d.summary.id.clone(), d.summary.name.clone()))
+        }) else {
+            return;
+        };
+        let Some(router) = self.router_arc() else {
+            return;
+        };
+        let generation = self.channel_gen.get_untracked();
+        let tab_gen = self.channel_tab_gen.get_untracked();
+        self.channel_loading_more.set(true);
+        let this = *self;
+        self.spawn_on_root(async move {
+            this.fetch_and_append_channel_page(router, cid, cname, tab, token, generation, tab_gen)
+                .await;
+            if this.channel_gen.get_untracked() == generation
+                && this.channel_tab_gen.get_untracked() == tab_gen
+            {
+                this.channel_loading_more.set(false);
+            }
+        });
+    }
+
+    /// Streams all remaining continuation pages for the active Channel tab so the user can view
+    /// the creator's complete catalog without manual repeated clicks.
+    pub(crate) fn load_all_channel_items(&self) {
+        if self.is_in_memory || self.channel_loading_all.get_untracked() {
+            return;
+        }
+        let tab = self.channel_extra_tab.get_untracked();
+        if self.active_channel_continuation_untracked(tab).is_none() {
+            return;
+        }
+        let Some((cid, cname)) = self.active_channel.with_untracked(|c| {
+            c.as_ref()
+                .map(|d| (d.summary.id.clone(), d.summary.name.clone()))
+        }) else {
+            return;
+        };
+        let Some(router) = self.router_arc() else {
+            return;
+        };
+        let generation = self.channel_gen.get_untracked();
+        let tab_gen = self.channel_tab_gen.get_untracked();
+        self.channel_loading_all.set(true);
+        self.channel_loading_more.set(true);
+        let this = *self;
+        self.spawn_on_root(async move {
+            const MAX_PAGES: usize = 50;
+            for _ in 0..MAX_PAGES {
+                if !this.channel_loading_all.get_untracked()
+                    || this.channel_gen.get_untracked() != generation
+                    || this.channel_tab_gen.get_untracked() != tab_gen
+                {
+                    break;
+                }
+                let Some(token) = this.active_channel_continuation_untracked(tab) else {
+                    break;
+                };
+                let progressed = this
+                    .fetch_and_append_channel_page(
+                        Arc::clone(&router),
+                        cid.clone(),
+                        cname.clone(),
+                        tab,
+                        token,
+                        generation,
+                        tab_gen,
+                    )
+                    .await;
+                if !progressed {
+                    break;
+                }
+            }
+            if this.channel_gen.get_untracked() == generation
+                && this.channel_tab_gen.get_untracked() == tab_gen
+            {
+                this.channel_loading_all.set(false);
+                this.channel_loading_more.set(false);
+            }
+        });
+    }
+
+    /// Stops an in-progress `Load All` continuation sweep on the active channel tab.
+    pub(crate) fn stop_loading_all_channel_items(&self) {
+        self.channel_loading_all.set(false);
+    }
+
+    async fn fetch_and_append_channel_page(
+        &self,
+        router: Arc<ecclesia_tube_extract::ExtractionRouter>,
+        cid: ChannelId,
+        cname: String,
+        tab: ChannelExtraTab,
+        token: String,
+        generation: u64,
+        tab_gen: u64,
+    ) -> bool {
+        match tab {
+            ChannelExtraTab::Videos | ChannelExtraTab::Shorts | ChannelExtraTab::Live => {
+                let kind = match tab {
+                    ChannelExtraTab::Shorts => FeedKind::Shorts,
+                    ChannelExtraTab::Live => FeedKind::Live,
+                    _ => FeedKind::Videos,
+                };
+                let res = blocking(move || {
+                    router.fetch_channel_tab_page(&cid, Some(&cname), kind, Some(&token))
+                })
+                .await;
+                if self.channel_gen.get_untracked() != generation
+                    || self.channel_tab_gen.get_untracked() != tab_gen
+                {
+                    return false;
+                }
+                if let Ok(Ok(page)) = res {
+                    let mut added = 0usize;
+                    let mut new_ids = Vec::new();
+                    self.channel_feed_items.update(|existing| {
+                        let seen: HashSet<String> = existing
+                            .iter()
+                            .filter(|i| i.feed_kind == kind)
+                            .map(|i| i.video.id.as_str().to_owned())
+                            .collect();
+                        for item in page.items {
+                            if !seen.contains(item.video.id.as_str()) {
+                                new_ids.push(item.video.id.clone());
+                                existing.push(item);
+                                added += 1;
+                            }
+                        }
+                    });
+                    self.channel_continuation.set(page.continuation.clone());
+                    if !new_ids.is_empty() {
+                        self.prefetch_dearrow_for_videos(&new_ids);
+                    }
+                    return added > 0 && page.continuation.is_some();
+                }
+                self.channel_continuation.set(None);
+                false
+            }
+            ChannelExtraTab::Playlists => {
+                let res =
+                    blocking(move || router.fetch_channel_playlists_page(&cid, Some(&token))).await;
+                if self.channel_gen.get_untracked() != generation
+                    || self.channel_tab_gen.get_untracked() != tab_gen
+                {
+                    return false;
+                }
+                if let Ok(Ok(page)) = res {
+                    let mut added = 0usize;
+                    self.channel_playlists.update(|existing| {
+                        let seen: HashSet<String> =
+                            existing.iter().map(|p| p.id.as_str().to_owned()).collect();
+                        for pl in page.items {
+                            if !seen.contains(pl.id.as_str()) {
+                                existing.push(pl);
+                                added += 1;
+                            }
+                        }
+                    });
+                    self.channel_playlists_continuation
+                        .set(page.continuation.clone());
+                    return added > 0 && page.continuation.is_some();
+                }
+                self.channel_playlists_continuation.set(None);
+                false
+            }
+            ChannelExtraTab::Posts => {
+                let res =
+                    blocking(move || router.fetch_channel_posts_page(&cid, Some(&token))).await;
+                if self.channel_gen.get_untracked() != generation
+                    || self.channel_tab_gen.get_untracked() != tab_gen
+                {
+                    return false;
+                }
+                if let Ok(Ok(page)) = res {
+                    let mut added = 0usize;
+                    self.channel_posts.update(|existing| {
+                        let seen: HashSet<String> =
+                            existing.iter().map(|p| p.post_id.clone()).collect();
+                        for post in page.items {
+                            if !seen.contains(&post.post_id) {
+                                existing.push(post);
+                                added += 1;
+                            }
+                        }
+                    });
+                    self.channel_posts_continuation
+                        .set(page.continuation.clone());
+                    return added > 0 && page.continuation.is_some();
+                }
+                self.channel_posts_continuation.set(None);
+                false
+            }
+            ChannelExtraTab::Releases | ChannelExtraTab::Podcasts => {
+                let ext = if tab == ChannelExtraTab::Releases {
+                    ChannelExtendedTab::Releases
+                } else {
+                    ChannelExtendedTab::Podcasts
+                };
+                let res = blocking(move || {
+                    router.fetch_channel_extended_tab_page(&cid, ext, Some(&token))
+                })
+                .await;
+                if self.channel_gen.get_untracked() != generation
+                    || self.channel_tab_gen.get_untracked() != tab_gen
+                {
+                    return false;
+                }
+                let (items_sig, cont_sig) = if tab == ChannelExtraTab::Releases {
+                    (self.channel_releases, self.channel_releases_continuation)
+                } else {
+                    (self.channel_podcasts, self.channel_podcasts_continuation)
+                };
+                if let Ok(Ok(page)) = res {
+                    let mut added = 0usize;
+                    items_sig.update(|existing| {
+                        let seen: HashSet<String> =
+                            existing.iter().map(|p| p.id.as_str().to_owned()).collect();
+                        for pl in page.items {
+                            if !seen.contains(pl.id.as_str()) {
+                                existing.push(pl);
+                                added += 1;
+                            }
+                        }
+                    });
+                    cont_sig.set(page.continuation.clone());
+                    return added > 0 && page.continuation.is_some();
+                }
+                cont_sig.set(None);
+                false
+            }
+            ChannelExtraTab::Home | ChannelExtraTab::About => false,
+        }
+    }
+
+    /// Loads deeper full-page InnerTube uploads (beyond RSS's 15-item limit) for subscribed
+    /// channels on the Subscriptions feed across the currently selected feed tab.
+    pub(crate) fn load_deeper_subscription_uploads(&self) {
+        if self.is_in_memory {
+            return;
+        }
+        let kind = self.browse_feed_tab.get_untracked();
+        if kind == FeedKind::Posts {
+            return;
+        }
+        let subs: Vec<(ChannelId, String)> = self.subscriptions.with_untracked(|list| {
+            list.iter()
+                .filter(|s| {
+                    s.channel_id.as_str().starts_with("UC") && s.channel_id.as_str().len() == 24
+                })
+                .take(12)
+                .map(|s| (s.channel_id.clone(), s.channel_name.clone()))
+                .collect()
+        });
+        if subs.is_empty() {
+            return;
+        }
+        let Some(router) = self.router_arc() else {
+            return;
+        };
+        self.feed_status_message.set(Some(format!(
+            "Loading deeper {:?} uploads from {} channel(s)...",
+            kind,
+            subs.len()
+        )));
+        let this = *self;
+        self.spawn_on_root(async move {
+            let res = blocking(move || {
+                let mut all = Vec::new();
+                for (cid, cname) in subs {
+                    if let Ok(page1) = router.fetch_channel_tab_page(&cid, Some(&cname), kind, None)
+                    {
+                        all.extend(page1.items);
+                        if let Some(tok) = page1.continuation
+                            && let Ok(page2) =
+                                router.fetch_channel_tab_page(&cid, Some(&cname), kind, Some(&tok))
+                        {
+                            all.extend(page2.items);
+                        }
+                    }
+                }
+                all
+            })
+            .await;
+            if let Ok(items) = res {
+                let count = items.len();
+                this.merge_feed_items_live(items);
+                this.feed_status_message.set(Some(format!(
+                    "Loaded {count} full {:?} uploads across your subscribed channels.",
+                    kind
+                )));
             }
         });
     }
@@ -2935,7 +3352,10 @@ impl AppStore {
         }
         self.remote_playlist_summary.set(None);
         self.remote_playlist_entries.set(Vec::new());
-        self.navigate(AppRoute::RemotePlaylist(playlist_id.clone()));
+        self.remote_playlist_continuation.set(None);
+        self.remote_playlist_loading_more.set(false);
+        let route = AppRoute::RemotePlaylist(playlist_id.clone());
+        self.navigate(route.clone());
         if self.is_in_memory {
             return;
         }
@@ -2946,12 +3366,25 @@ impl AppStore {
         let this = *self;
         self.spawn_on_root(async move {
             let pid_bg = playlist_id.clone();
-            let res = blocking(move || router.fetch_playlist(&pid_bg)).await;
+            let res = blocking(move || match router.fetch_playlist_page(&pid_bg, None, 0) {
+                Ok(page) if !page.entries.is_empty() => Ok(page),
+                _ => router.fetch_playlist(&pid_bg).map(|(summary, entries)| {
+                    ecclesia_tube_extract::RemotePlaylistPage {
+                        summary,
+                        entries,
+                        continuation: None,
+                    }
+                }),
+            })
+            .await;
             this.remote_playlist_loading.set(false);
             match res {
-                Ok(Ok((summary, entries))) => {
-                    this.remote_playlist_summary.set(Some(summary));
-                    this.remote_playlist_entries.set(entries);
+                Ok(Ok(page)) => {
+                    let title = page.summary.title.clone();
+                    this.remote_playlist_summary.set(Some(page.summary));
+                    this.remote_playlist_entries.set(page.entries);
+                    this.remote_playlist_continuation.set(page.continuation);
+                    this.set_tab_title_for_route(&route, title);
                 }
                 Ok(Err(err)) => {
                     this.status_toast
@@ -2961,6 +3394,48 @@ impl AppStore {
                     this.status_toast
                         .set(Some(format!("Playlist worker error: {err}")));
                 }
+            }
+        });
+    }
+
+    /// Loads the next continuation page of entries for the open Remote Public Playlist.
+    pub(crate) fn load_more_remote_playlist_items(&self) {
+        if self.is_in_memory || self.remote_playlist_loading_more.get_untracked() {
+            return;
+        }
+        let Some(token) = self.remote_playlist_continuation.get_untracked() else {
+            return;
+        };
+        let Some(pid) = self
+            .remote_playlist_summary
+            .with_untracked(|s| s.as_ref().map(|pl| pl.id.clone()))
+        else {
+            return;
+        };
+        let Some(router) = self.router_arc() else {
+            return;
+        };
+        let start_index = self.remote_playlist_entries.with_untracked(Vec::len);
+        self.remote_playlist_loading_more.set(true);
+        let this = *self;
+        self.spawn_on_root(async move {
+            let res =
+                blocking(move || router.fetch_playlist_page(&pid, Some(&token), start_index)).await;
+            this.remote_playlist_loading_more.set(false);
+            if let Ok(Ok(page)) = res {
+                this.remote_playlist_continuation.set(page.continuation);
+                this.remote_playlist_entries.update(|existing| {
+                    let seen: HashSet<String> = existing
+                        .iter()
+                        .map(|e| e.video.id.as_str().to_owned())
+                        .collect();
+                    for mut entry in page.entries {
+                        if !seen.contains(entry.video.id.as_str()) {
+                            entry.position = existing.len();
+                            existing.push(entry);
+                        }
+                    }
+                });
             }
         });
     }
@@ -3975,12 +4450,8 @@ impl AppStore {
                     mgr.install_from_archive_file(&manifest, &archive_path)
                         .map_err(|e| e.to_string())?
                 } else {
-                    let agent = build_ureq_agent(
-                        proxy.enabled.then_some(&proxy),
-                        None,
-                        Duration::from_secs(60),
-                    )
-                    .map_err(|e| e.to_string())?;
+                    let agent = build_streaming_ureq_agent(proxy.enabled.then_some(&proxy), None)
+                        .map_err(|e| e.to_string())?;
                     mgr.download_and_install(&manifest, &agent, None)
                         .map_err(|e| e.to_string())?
                 };
@@ -4105,6 +4576,52 @@ impl AppStore {
     pub(crate) fn reset_ui_scale(&self) {
         self.update_settings(|s| s.appearance.ui_scale_percent = 100);
         self.show_osd("UI Zoom 100%");
+    }
+
+    /// Returns `true` when the active tab is showing a multi-video collection, feed, channel, or
+    /// library grid where `Ctrl+=`/`Ctrl+-`/`Ctrl+Wheel` zooms video card sizes.
+    #[must_use]
+    pub(crate) fn is_grid_zoom_route(&self) -> bool {
+        !matches!(self.current_route_untracked(), AppRoute::Watch(_))
+    }
+
+    /// Returns the reactive multi-video grid zoom percentage (`50..=200`, default `100`).
+    #[must_use]
+    pub(crate) fn grid_zoom_percent(&self) -> u16 {
+        self.settings
+            .with(|s| s.appearance.thumbnail_scale_percent.clamp(50, 200))
+    }
+
+    /// Returns the reactive scale multiplier (`0.50..=2.00`) for multi-video grids and thumbnails.
+    #[must_use]
+    pub(crate) fn grid_scale_factor(&self) -> f32 {
+        f32::from(self.grid_zoom_percent()) / 100.0
+    }
+
+    /// Computes a reactive card width in logical pixels scaled by `thumbnail_scale_percent`.
+    #[must_use]
+    pub(crate) fn grid_card_width_px(&self, base_px: f32) -> f32 {
+        (base_px * self.grid_scale_factor()).clamp(130.0, 640.0)
+    }
+
+    /// Adjusts the multi-video grid zoom percentage (`50..=200%`) by `delta_pct` via `Ctrl+=`,
+    /// `Ctrl+-`, or `Ctrl+Mouse Wheel` across Subscriptions, Explore, Search, Channels, Hashtags,
+    /// and Playlist collections.
+    pub(crate) fn adjust_grid_zoom(&self, delta_pct: i16) {
+        let next = self.settings.with_untracked(|s| {
+            let cur =
+                i16::try_from(s.appearance.thumbnail_scale_percent.clamp(50, 200)).unwrap_or(100);
+            u16::try_from((cur + delta_pct).clamp(50, 200)).unwrap_or(100)
+        });
+        self.update_settings(|s| s.appearance.thumbnail_scale_percent = next);
+        self.status_toast
+            .set(Some(format!("Grid Zoom: {next}% (Ctrl+0 to reset)")));
+    }
+
+    /// Resets the multi-video grid zoom percentage back to `100%` (`Ctrl+0`).
+    pub(crate) fn reset_grid_zoom(&self) {
+        self.update_settings(|s| s.appearance.thumbnail_scale_percent = 100);
+        self.status_toast.set(Some("Grid Zoom: 100%".to_owned()));
     }
 
     /// Assigns or clears an optional group badge label on a workspace tab.

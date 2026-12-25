@@ -367,10 +367,12 @@ pub(crate) struct RemovedPlaylistItemUndo {
     pub(crate) entry: PlaylistEntry,
 }
 
-/// Extended Channel page tab selector covering Videos, Shorts, Live, Playlists, Posts, Releases,
-/// Podcasts, and About metadata.
+/// Extended Channel page tab selector covering Home, Videos, Shorts, Live, Playlists, Posts,
+/// Releases, Podcasts, and About metadata.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ChannelExtraTab {
+    /// Featured Home shelves (videos, shorts, and featured playlists).
+    Home,
     /// Standard channel uploads.
     Videos,
     /// Channel Shorts.
@@ -512,6 +514,7 @@ pub(crate) struct AppStore {
     pub(crate) search_gen: Signal<u64>,
     pub(crate) watch_gen: Signal<u64>,
     pub(crate) channel_gen: Signal<u64>,
+    pub(crate) channel_tab_gen: Signal<u64>,
     pub(crate) last_history_saved_secs: Signal<u64>,
 
     /// Handle bound to the primary Watch scroll view for Scroll-Activated Sticky Mini-Player.
@@ -620,16 +623,34 @@ pub(crate) struct AppStore {
     pub(crate) channel_loading: Signal<bool>,
     /// Active channel sub-tab (legacy `FeedKind`).
     pub(crate) channel_tab: Signal<FeedKind>,
-    /// Active extended channel tab (`Videos`/`Shorts`/`Live`/`Playlists`/`Posts`/`Releases`/`Podcasts`/`About`).
+    /// Active extended channel tab (`Home`/`Videos`/`Shorts`/`Live`/`Playlists`/`Posts`/`Releases`/`Podcasts`/`About`).
     pub(crate) channel_extra_tab: Signal<ChannelExtraTab>,
+    /// Featured videos & shorts shown on the channel's Home tab.
+    pub(crate) channel_home_videos: Signal<Vec<VideoSummary>>,
+    /// Featured playlists shown on the channel's Home tab.
+    pub(crate) channel_home_playlists: Signal<Vec<PlaylistSummary>>,
+    /// Next continuation token for the active `Videos`/`Shorts`/`Live` channel tab.
+    pub(crate) channel_continuation: Signal<Option<String>>,
     /// Public playlists fetched for the active channel.
     pub(crate) channel_playlists: Signal<Vec<PlaylistSummary>>,
+    /// Next continuation token for channel `Playlists`.
+    pub(crate) channel_playlists_continuation: Signal<Option<String>>,
     /// Community posts fetched for the active channel.
     pub(crate) channel_posts: Signal<Vec<CommunityPost>>,
+    /// Next continuation token for channel `Posts`.
+    pub(crate) channel_posts_continuation: Signal<Option<String>>,
     /// Album/single releases fetched for the active channel.
     pub(crate) channel_releases: Signal<Vec<PlaylistSummary>>,
+    /// Next continuation token for channel `Releases`.
+    pub(crate) channel_releases_continuation: Signal<Option<String>>,
     /// Podcast collections fetched for the active channel.
     pub(crate) channel_podcasts: Signal<Vec<PlaylistSummary>>,
+    /// Next continuation token for channel `Podcasts`.
+    pub(crate) channel_podcasts_continuation: Signal<Option<String>>,
+    /// True while appending the next continuation page on the active channel tab.
+    pub(crate) channel_loading_more: Signal<bool>,
+    /// True while streaming all remaining continuation pages for the active channel tab.
+    pub(crate) channel_loading_all: Signal<bool>,
     /// Extended channel About metadata (joined date, country, views, links).
     pub(crate) channel_about: Signal<Option<ChannelAboutDetails>>,
     /// In-channel filter text.
@@ -782,6 +803,12 @@ pub(crate) struct AppStore {
     pub(crate) remote_playlist_entries: Signal<Vec<PlaylistEntry>>,
     /// True while fetching a remote playlist.
     pub(crate) remote_playlist_loading: Signal<bool>,
+    /// Optional continuation token for large remote playlists / podcasts.
+    pub(crate) remote_playlist_continuation: Signal<Option<String>>,
+    /// True while loading additional remote playlist entries.
+    pub(crate) remote_playlist_loading_more: Signal<bool>,
+    /// Grid vs List layout for Saved Playlists and Remote Public Playlist collections.
+    pub(crate) playlist_view_layout: Signal<BrowseLayout>,
     /// Most recently removed playlist item available for one-click Undo.
     pub(crate) removed_playlist_undo: Signal<Option<RemovedPlaylistItemUndo>>,
     /// Video currently open in the Add-to-Playlist picker modal.
@@ -1337,6 +1364,7 @@ impl AppStore {
             search_gen: signal(0),
             watch_gen: signal(0),
             channel_gen: signal(0),
+            channel_tab_gen: signal(0),
             last_history_saved_secs: signal(0),
 
             watch_scroll_ref: element_ref(),
@@ -1396,10 +1424,19 @@ impl AppStore {
             channel_loading: signal(false),
             channel_tab: signal(FeedKind::Videos),
             channel_extra_tab: signal(ChannelExtraTab::Videos),
+            channel_home_videos: signal(Vec::new()),
+            channel_home_playlists: signal(Vec::new()),
+            channel_continuation: signal(None),
             channel_playlists: signal(Vec::new()),
+            channel_playlists_continuation: signal(None),
             channel_posts: signal(Vec::new()),
+            channel_posts_continuation: signal(None),
             channel_releases: signal(Vec::new()),
+            channel_releases_continuation: signal(None),
             channel_podcasts: signal(Vec::new()),
+            channel_podcasts_continuation: signal(None),
+            channel_loading_more: signal(false),
+            channel_loading_all: signal(false),
             channel_about: signal(None),
             channel_search: signal(String::new()),
             channel_search_results: signal(Vec::new()),
@@ -1481,6 +1518,9 @@ impl AppStore {
             remote_playlist_summary: signal(None),
             remote_playlist_entries: signal(Vec::new()),
             remote_playlist_loading: signal(false),
+            remote_playlist_continuation: signal(None),
+            remote_playlist_loading_more: signal(false),
+            playlist_view_layout: signal(BrowseLayout::Grid),
             removed_playlist_undo: signal(None),
             playlist_picker_video: signal(None),
             new_playlist_name: signal(String::new()),
@@ -5094,10 +5134,11 @@ impl AppStore {
         let name = known_name
             .or(sub_name)
             .unwrap_or_else(|| format!("Channel {}", channel_id.as_str()));
+        let tab_label = name.clone();
         self.active_channel.set(Some(ChannelDetails {
             summary: ChannelSummary {
                 id: channel_id.clone(),
-                name,
+                name: name.clone(),
                 handle: None,
                 avatar_url: None,
                 subscriber_count: None,
@@ -5109,22 +5150,35 @@ impl AppStore {
         }));
         self.channel_tab.set(FeedKind::Videos);
         self.channel_extra_tab.set(ChannelExtraTab::Videos);
+        self.channel_home_videos.set(Vec::new());
+        self.channel_home_playlists.set(Vec::new());
+        self.channel_continuation.set(None);
         self.channel_playlists.set(Vec::new());
+        self.channel_playlists_continuation.set(None);
         self.channel_posts.set(Vec::new());
+        self.channel_posts_continuation.set(None);
         self.channel_releases.set(Vec::new());
+        self.channel_releases_continuation.set(None);
         self.channel_podcasts.set(Vec::new());
+        self.channel_podcasts_continuation.set(None);
+        self.channel_loading_more.set(false);
+        self.channel_loading_all.set(false);
         self.channel_about.set(None);
         self.channel_search.set(String::new());
         self.channel_search_results.set(Vec::new());
         let local_channel_items: Vec<FeedItem> = self.feed_items.with_untracked(|items| {
             items
                 .iter()
-                .filter(|item| item.video.channel_id == channel_id)
+                .filter(|item| {
+                    item.video.channel_id == channel_id && item.feed_kind == FeedKind::Videos
+                })
                 .cloned()
                 .collect()
         });
         self.channel_feed_items.set(local_channel_items);
-        self.navigate(AppRoute::Channel(channel_id.clone()));
+        let route = AppRoute::Channel(channel_id.clone());
+        self.navigate(route.clone());
+        self.set_tab_title_for_route(&route, tab_label);
 
         if self.is_in_memory {
             return;
@@ -5134,32 +5188,70 @@ impl AppStore {
         };
         let generation = self.channel_gen.get_untracked().wrapping_add(1);
         self.channel_gen.set(generation);
+        let tab_gen = self.channel_tab_gen.get_untracked().wrapping_add(1);
+        self.channel_tab_gen.set(tab_gen);
         self.channel_loading.set(true);
         let this = *self;
         self.spawn_on_root(async move {
             let cid_det = channel_id.clone();
-            let cid_feed = channel_id;
+            let cid_feed = channel_id.clone();
+            let hint_name = name;
             let res = blocking(move || {
                 let details = router.fetch_channel_details(&cid_det).ok();
-                let videos = router
-                    .fetch_channel_feed(&cid_feed, FeedKind::Videos)
+                let resolved_name = details
+                    .as_ref()
+                    .map(|d| d.summary.name.clone())
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(hint_name);
+                let page = router
+                    .fetch_channel_tab_page(&cid_feed, Some(&resolved_name), FeedKind::Videos, None)
                     .unwrap_or_default();
-                (details, videos)
+                (details, page)
             })
             .await;
             if this.channel_gen.get_untracked() != generation {
                 return;
             }
             this.channel_loading.set(false);
-            if let Ok((details_opt, videos)) = res {
+            if let Ok((details_opt, page)) = res {
                 if let Some(details) = details_opt {
+                    let resolved_title = details.summary.name.clone();
                     this.active_channel.set(Some(details));
+                    if !resolved_title.trim().is_empty() {
+                        this.set_tab_title_for_route(
+                            &AppRoute::Channel(channel_id),
+                            resolved_title,
+                        );
+                    }
                 }
-                if !videos.is_empty() {
-                    let ids: Vec<VideoId> =
-                        videos.iter().take(24).map(|f| f.video.id.clone()).collect();
-                    this.channel_feed_items.set(videos);
-                    this.prefetch_dearrow_for_videos(&ids);
+                if this.channel_tab_gen.get_untracked() == tab_gen {
+                    this.channel_continuation.set(page.continuation);
+                    if !page.items.is_empty() {
+                        let ids: Vec<VideoId> = page
+                            .items
+                            .iter()
+                            .take(24)
+                            .map(|f| f.video.id.clone())
+                            .collect();
+                        this.channel_feed_items.set(page.items);
+                        this.prefetch_dearrow_for_videos(&ids);
+                    }
+                }
+            }
+        });
+    }
+
+    /// Updates the tab title of any open workspace tab currently pointing at `route`.
+    pub(crate) fn set_tab_title_for_route(&self, route: &AppRoute, title: String) {
+        let trimmed = title.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let owned = trimmed.to_owned();
+        self.tabs.update(|tabs| {
+            for tab in tabs.iter_mut() {
+                if &tab.route == route {
+                    tab.title = owned.clone();
                 }
             }
         });
@@ -5260,10 +5352,12 @@ impl AppStore {
                 vec![FeedKind::Videos, FeedKind::Shorts, FeedKind::Live]
             };
         let mut targets = Vec::new();
+        let mut deep_channels: Vec<(ChannelId, String)> = Vec::new();
         for s in subs {
             if !(s.channel_id.as_str().starts_with("UC") && s.channel_id.as_str().len() == 24) {
                 continue;
             }
+            deep_channels.push((s.channel_id.clone(), s.channel_name.clone()));
             for &kind in &kinds_to_poll {
                 targets.push(RssChannelTarget {
                     channel_id: s.channel_id.clone(),
@@ -5291,12 +5385,13 @@ impl AppStore {
         let total = targets.len();
         self.feed_failed_channels.set(Vec::new());
         self.feed_status_message
-            .set(Some(format!("Refreshing {total} RSS channel feeds...")));
+            .set(Some(format!("Refreshing {total} channel feeds...")));
         let concurrency = usize::from(
             self.settings
                 .with_untracked(|s| s.subscriptions.rss_poll_concurrency)
                 .clamp(1, 16),
         );
+        let router_deep = Arc::clone(&router);
         let this = *self;
         self.spawn_on_root(async move {
             let outcome = blocking(move || {
@@ -5347,23 +5442,78 @@ impl AppStore {
                         .take(30)
                         .map(|i| i.video.id.clone())
                         .collect();
-                    this.feed_items.update(|existing| {
-                        for item in report.items {
-                            if !existing.iter().any(|e| e.video.id == item.video.id) {
-                                existing.insert(0, item);
-                            }
-                        }
-                    });
+                    this.merge_feed_items_live(report.items);
                     this.prefetch_dearrow_for_videos(&pref_ids);
                     this.feed_status_message.set(Some(format!(
-                        "Conditional ETag RSS sync complete ({count} updated, {} unchanged, {} failed)",
+                        "Feed sync complete ({count} updated, {} unchanged, {} failed)",
                         report.not_modified_count,
                         report.failures.len()
                     )));
+
+                    // For concise subscription lists (<= 8 channels), follow up with full 2026
+                    // InnerTube channel pages (Videos/Shorts/Live) so the Subscriptions home page
+                    // shows complete uploads + real durations beyond YouTube's 15-item RSS cap.
+                    if deep_channels.len() <= 8 {
+                        let extra = blocking(move || {
+                            let mut merged = Vec::new();
+                            for (cid, cname) in deep_channels {
+                                for &kind in &[FeedKind::Videos, FeedKind::Shorts, FeedKind::Live] {
+                                    if let Ok(page) = router_deep.fetch_channel_tab_page(
+                                        &cid,
+                                        Some(&cname),
+                                        kind,
+                                        None,
+                                    ) {
+                                        merged.extend(page.items);
+                                    }
+                                }
+                            }
+                            merged
+                        })
+                        .await;
+                        if let Ok(deep_items) = extra
+                            && !deep_items.is_empty()
+                        {
+                            let deep_count = deep_items.len();
+                            this.merge_feed_items_live(deep_items);
+                            this.feed_status_message.set(Some(format!(
+                                "Feed sync complete ({deep_count} full channel uploads loaded across Videos, Shorts & Live)"
+                            )));
+                        }
+                    }
                 }
                 Err(err) => {
                     this.feed_status_message
                         .set(Some(format!("RSS refresh interrupted: {err}")));
+                }
+            }
+        });
+    }
+
+    /// Merges newly fetched feed items into `self.feed_items` deduplicated by `(video.id, feed_kind)`,
+    /// preserving known RSS timestamps while enriching missing duration and view metadata.
+    pub(crate) fn merge_feed_items_live(&self, incoming: Vec<FeedItem>) {
+        if incoming.is_empty() {
+            return;
+        }
+        self.feed_items.update(|existing| {
+            for mut item in incoming {
+                if let Some(prev) = existing
+                    .iter_mut()
+                    .find(|e| e.video.id == item.video.id && e.feed_kind == item.feed_kind)
+                {
+                    if prev.video.published_unix.is_some() && item.video.published_unix.is_none() {
+                        item.video.published_unix = prev.video.published_unix;
+                    }
+                    if prev.video.duration_secs.is_some() && item.video.duration_secs.is_none() {
+                        item.video.duration_secs = prev.video.duration_secs;
+                    }
+                    if prev.video.view_count.is_some() && item.video.view_count.is_none() {
+                        item.video.view_count = prev.video.view_count;
+                    }
+                    *prev = item;
+                } else {
+                    existing.push(item);
                 }
             }
         });
