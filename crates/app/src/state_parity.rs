@@ -123,6 +123,17 @@ fn strip_tracking_params_from_url(raw: &str) -> String {
     }
 }
 
+/// Parameters bundled for one channel continuation page fetch.
+struct ChannelPageContinuation {
+    router: Arc<ecclesia_tube_extract::ExtractionRouter>,
+    cid: ChannelId,
+    cname: String,
+    tab: ChannelExtraTab,
+    token: String,
+    generation: u64,
+    tab_gen: u64,
+}
+
 impl AppStore {
     // =========================================================================
     // 1. REAL OFFLINE DOWNLOAD MANAGER (DownloadManager + Live Progress/ETA)
@@ -3016,8 +3027,16 @@ impl AppStore {
         self.channel_loading_more.set(true);
         let this = *self;
         self.spawn_on_root(async move {
-            this.fetch_and_append_channel_page(router, cid, cname, tab, token, generation, tab_gen)
-                .await;
+            this.fetch_and_append_channel_page(ChannelPageContinuation {
+                router,
+                cid,
+                cname,
+                tab,
+                token,
+                generation,
+                tab_gen,
+            })
+            .await;
             if this.channel_gen.get_untracked() == generation
                 && this.channel_tab_gen.get_untracked() == tab_gen
             {
@@ -3063,15 +3082,15 @@ impl AppStore {
                     break;
                 };
                 let progressed = this
-                    .fetch_and_append_channel_page(
-                        Arc::clone(&router),
-                        cid.clone(),
-                        cname.clone(),
+                    .fetch_and_append_channel_page(ChannelPageContinuation {
+                        router: Arc::clone(&router),
+                        cid: cid.clone(),
+                        cname: cname.clone(),
                         tab,
                         token,
                         generation,
                         tab_gen,
-                    )
+                    })
                     .await;
                 if !progressed {
                     break;
@@ -3091,16 +3110,16 @@ impl AppStore {
         self.channel_loading_all.set(false);
     }
 
-    async fn fetch_and_append_channel_page(
-        &self,
-        router: Arc<ecclesia_tube_extract::ExtractionRouter>,
-        cid: ChannelId,
-        cname: String,
-        tab: ChannelExtraTab,
-        token: String,
-        generation: u64,
-        tab_gen: u64,
-    ) -> bool {
+    async fn fetch_and_append_channel_page(&self, req: ChannelPageContinuation) -> bool {
+        let ChannelPageContinuation {
+            router,
+            cid,
+            cname,
+            tab,
+            token,
+            generation,
+            tab_gen,
+        } = req;
         match tab {
             ChannelExtraTab::Videos | ChannelExtraTab::Shorts | ChannelExtraTab::Live => {
                 let kind = match tab {
