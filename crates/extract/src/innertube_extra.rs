@@ -2,6 +2,8 @@
 //! Channel Community Posts, Hashtag feeds, and Channel Extended Tabs (`Releases`, `Podcasts`,
 //! `About`).
 
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use ecclesia_tube_core::{
     ChannelId, CommunityPost, FeedItem, FeedKind, HeatmapBucket, LiveChatEntry, MediaError,
     PlaylistEntry, PlaylistId, PlaylistSummary, VideoId, VideoSummary,
@@ -476,8 +478,14 @@ pub fn parse_innertube_channel_videos_page_json(
     let continuation = extract_browse_continuation_token(&root);
     let items = videos
         .into_iter()
-        .map(|mut video| {
+        .enumerate()
+        .map(|(idx, mut video)| {
             video.kind = feed_kind;
+            if let Some(ts) = video.published_unix {
+                // Preserve YouTube's exact newest-first upload ordering when multiple videos
+                // share the same coarse relative label (such as "1 month ago").
+                video.published_unix = Some(ts.saturating_sub(idx as i64));
+            }
             FeedItem { video, feed_kind }
         })
         .collect();
@@ -598,12 +606,16 @@ pub fn parse_innertube_remote_playlist_page_json(
     let item_count = extract_playlist_header_count(&root).unwrap_or(entries.len());
     let continuation = extract_browse_continuation_token(&root);
 
+    let thumbnail_url = extract_playlist_header_thumbnail(&root)
+        .or_else(|| entries.first().and_then(|e| e.video.thumbnail_url.clone()));
+
     Ok(RemotePlaylistPage {
         summary: PlaylistSummary {
             id: playlist_id.clone(),
             title,
             description,
             item_count,
+            thumbnail_url,
             is_local: false,
             is_protected: false,
             updated_at_unix: 0,
@@ -1145,6 +1157,27 @@ fn extract_playlist_header_description(root: &Value) -> Option<String> {
         .filter(|s| !s.trim().is_empty())
 }
 
+fn extract_playlist_header_thumbnail(root: &Value) -> Option<String> {
+    for ptr in [
+        "/header/pageHeaderRenderer/content/pageHeaderViewModel/heroImage/contentPreviewImageViewModel/image/sources",
+        "/header/playlistHeaderRenderer/playlistHeaderBanner/heroPlaylistThumbnailRenderer/thumbnail/thumbnails",
+        "/microformat/microformatDataRenderer/thumbnail/thumbnails",
+    ] {
+        if let Some(url) = root
+            .pointer(ptr)
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.last())
+            .and_then(|t| t.get("url"))
+            .and_then(Value::as_str)
+            .map(normalize_thumbnail_url)
+            .filter(|u| !u.is_empty())
+        {
+            return Some(url);
+        }
+    }
+    None
+}
+
 fn extract_playlist_header_count(root: &Value) -> Option<usize> {
     if let Some(rows) = root
         .pointer("/header/pageHeaderRenderer/content/pageHeaderViewModel/metadata/contentMetadataViewModel/metadataRows")
@@ -1465,6 +1498,11 @@ fn map_video_renderer(vr: &Value) -> Option<VideoSummary> {
             ))
         });
 
+    let published_unix = vr
+        .get("publishedTimeText")
+        .map(extract_text)
+        .and_then(|s| parse_relative_time_unix(&s, current_unix_secs()));
+
     Some(VideoSummary {
         id,
         title,
@@ -1472,7 +1510,7 @@ fn map_video_renderer(vr: &Value) -> Option<VideoSummary> {
         channel_name,
         duration_secs,
         view_count,
-        published_unix: None,
+        published_unix,
         thumbnail_url,
         kind: FeedKind::Videos,
         is_live: duration_secs.is_none()
@@ -1524,8 +1562,10 @@ fn map_lockup_video(
         .and_then(Value::as_str)
         .and_then(|cid| ChannelId::try_new(cid).ok());
     let mut view_count = None;
+    let mut published_unix = None;
     let mut watching_live = false;
     let mut upcoming = false;
+    let now_unix = current_unix_secs();
 
     if let Some(rows) = meta
         .pointer("/metadata/contentMetadataViewModel/metadataRows")
@@ -1560,6 +1600,11 @@ fn map_lockup_video(
                 }
                 if view_count.is_none() && (lower.contains("view") || lower.contains("watching")) {
                     view_count = parse_compact_u64(text);
+                }
+                if published_unix.is_none()
+                    && let Some(ts) = parse_relative_time_unix(text, now_unix)
+                {
+                    published_unix = Some(ts);
                 }
                 if lower.contains("watching") {
                     watching_live = true;
@@ -1648,7 +1693,7 @@ fn map_lockup_video(
         channel_name,
         duration_secs,
         view_count,
-        published_unix: None,
+        published_unix,
         thumbnail_url,
         kind: resolved_kind,
         is_live: duration_secs.is_none() && (live_badge || watching_live),
@@ -1711,11 +1756,28 @@ fn map_playlist_renderer(pr: &Value) -> Option<PlaylistSummary> {
         })
         .and_then(|v| usize::try_from(v).ok())
         .unwrap_or(0);
+    let thumbnail_url = pr
+        .pointer("/thumbnails/0/thumbnails")
+        .or_else(|| pr.pointer("/thumbnail/thumbnails"))
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.last())
+        .and_then(|t| t.get("url"))
+        .and_then(Value::as_str)
+        .map(normalize_thumbnail_url)
+        .filter(|u| !u.is_empty())
+        .or_else(|| {
+            pr.pointer("/navigationEndpoint/watchEndpoint/videoId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|vid| !vid.is_empty())
+                .map(|vid| format!("https://i.ytimg.com/vi/{vid}/hqdefault.jpg"))
+        });
     Some(PlaylistSummary {
         id,
         title,
         description: String::new(),
         item_count,
+        thumbnail_url,
         is_local: false,
         is_protected: false,
         updated_at_unix: 0,
@@ -1738,6 +1800,32 @@ fn map_lockup_playlist(lv: &Value) -> Option<PlaylistSummary> {
         .map(str::trim)
         .filter(|s| !s.is_empty())?
         .to_owned();
+
+    let thumbnail_url = lv
+        .pointer(
+            "/contentImage/collectionThumbnailViewModel/primaryThumbnail/thumbnailViewModel/image/sources",
+        )
+        .or_else(|| lv.pointer("/contentImage/thumbnailViewModel/image/sources"))
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.last())
+        .and_then(|t| t.get("url"))
+        .and_then(Value::as_str)
+        .map(normalize_thumbnail_url)
+        .filter(|u| !u.is_empty())
+        .or_else(|| {
+            lv.pointer(
+                "/itemPlayback/inlinePlayerData/onSelect/innertubeCommand/watchEndpoint/videoId",
+            )
+            .or_else(|| {
+                lv.pointer(
+                    "/rendererContext/commandContext/onTap/innertubeCommand/watchEndpoint/videoId",
+                )
+            })
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|vid| !vid.is_empty())
+            .map(|vid| format!("https://i.ytimg.com/vi/{vid}/hqdefault.jpg"))
+        });
 
     let mut item_count = lv
         .pointer("/contentImage/collectionThumbnailViewModel/primaryThumbnail/thumbnailViewModel/overlays")
@@ -1801,6 +1889,7 @@ fn map_lockup_playlist(lv: &Value) -> Option<PlaylistSummary> {
         title,
         description: description_parts.join(" | "),
         item_count,
+        thumbnail_url,
         is_local: false,
         is_protected: false,
         updated_at_unix: 0,
@@ -1857,6 +1946,61 @@ fn parse_compact_u64(raw: &str) -> Option<u64> {
         .ok()
         .filter(|v| v.is_finite() && *v >= 0.0)
         .map(|v| (v * mult).round() as u64)
+}
+
+fn current_unix_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Parses a human-readable relative YouTube publish timestamp (such as `"3 hours ago"`,
+/// `"Streamed 1 day ago"`, `"2 weeks ago"`, `"1 month ago"`, `"1 year ago"`, or `"just now"`)
+/// into an approximate Unix timestamp relative to `now_unix` for cross-channel chronological
+/// sorting when Atom/RSS timestamps are unavailable.
+#[must_use]
+pub fn parse_relative_time_unix(raw: &str, now_unix: i64) -> Option<i64> {
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return None;
+    }
+    let cleaned = lower
+        .strip_prefix("streamed ")
+        .or_else(|| lower.strip_prefix("premiered "))
+        .or_else(|| lower.strip_prefix("updated "))
+        .unwrap_or(lower.as_str())
+        .trim();
+    if cleaned == "just now" || cleaned == "live now" {
+        return Some(now_unix);
+    }
+    let body = cleaned.strip_suffix(" ago")?.trim();
+    let mut parts = body.split_whitespace();
+    let count_str = parts.next()?;
+    let unit = parts.next()?;
+    let count: i64 = if count_str == "a" || count_str == "an" {
+        1
+    } else {
+        count_str.parse().ok()?
+    };
+    let unit_secs: i64 = if unit.starts_with("second") {
+        1
+    } else if unit.starts_with("minute") {
+        60
+    } else if unit.starts_with("hour") {
+        3_600
+    } else if unit.starts_with("day") {
+        86_400
+    } else if unit.starts_with("week") {
+        7 * 86_400
+    } else if unit.starts_with("month") {
+        30 * 86_400
+    } else if unit.starts_with("year") {
+        365 * 86_400
+    } else {
+        return None;
+    };
+    Some(now_unix.saturating_sub(count.saturating_mul(unit_secs)))
 }
 
 fn parse_duration_hms(raw: &str) -> Option<u64> {

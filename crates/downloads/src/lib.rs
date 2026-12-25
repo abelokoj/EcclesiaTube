@@ -1,6 +1,7 @@
 //! Background offline media download queue, HTTP `Range` resumable transfer, safe filename
 //! template formatter, and `ffmpeg`/`yt-dlp` muxing coordinator.
 
+pub mod clip;
 pub mod manager;
 pub mod muxer;
 pub mod template;
@@ -9,6 +10,10 @@ pub mod transfer;
 use ecclesia_tube_core::{DownloadId, DownloadRecord, DownloadStatus};
 use thiserror::Error;
 
+pub use clip::{
+    ClipExportFormat, ClipExportOutcome, ClipExportRequest, build_clip_ffmpeg_args,
+    discover_ffmpeg_binary, export_ab_clip,
+};
 pub use manager::{
     DownloadEvent, DownloadManager, DownloadManagerConfig, DownloadProgress, DownloadRequest,
 };

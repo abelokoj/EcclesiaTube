@@ -3,6 +3,7 @@
 pub mod app_icon;
 mod shell;
 mod state;
+mod state_media_hub;
 mod state_parity;
 pub mod ui;
 mod views;
@@ -31,6 +32,8 @@ use crate::views::{
     browse::{channels_view, explore_view, hashtag_view, search_results_view, subscriptions_view},
     channel::channel_view,
     library::{downloads_view, history_view, playlists_view, queue_view, remote_playlist_view},
+    local_media::local_media_view,
+    recap::recap_view,
     settings::settings_window,
     watch::watch_view,
 };
@@ -76,6 +79,7 @@ pub fn TestApp() -> impl IntoElement {
 
 fn mount_shell(store: AppStore) -> impl IntoElement {
     provide_context(store);
+    nsh_base::set_scrollbar_theme(Some(crate::ui::desktop_scrollbar_theme()));
 
     // Bind reactive System Tray, Application Menu, and desktop keyboard shortcuts across all windows.
     bind_desktop_integrations(store);
@@ -195,6 +199,8 @@ fn mount_shell(store: AppStore) -> impl IntoElement {
                                         downloads_view(store, false).into_element()
                                     }
                                     AppRoute::Offline => downloads_view(store, true).into_element(),
+                                    AppRoute::LocalMedia => local_media_view(store).into_element(),
+                                    AppRoute::Recap => recap_view(store).into_element(),
                                 })),
                         ),
                 )
@@ -574,6 +580,252 @@ mod tests {
         assert!(app.shows("Playlists"));
         assert!(app.shows("Podcasts"));
         assert!(app.shows("Releases"));
+        Ok(())
+    }
+
+    #[component]
+    fn TestPlaylistSaveCombineAndDurationApp() -> impl IntoElement {
+        use crate::state::{PlaylistDurationStats, format_playlist_total_time};
+        use crate::state_parity::extract_playlist_id_from_input;
+        use ecclesia_tube_core::{PlaylistEntry, PlaylistId, PlaylistSummary};
+
+        // 1. Playlist URL and raw ID parser
+        assert_eq!(
+            extract_playlist_id_from_input("https://www.youtube.com/playlist?list=PLVflNnaHsFWQ")
+                .as_ref()
+                .map(PlaylistId::as_str),
+            Some("PLVflNnaHsFWQ")
+        );
+        assert_eq!(
+            extract_playlist_id_from_input(
+                "https://www.youtube.com/watch?v=CROsRH_tC9k&list=PLVflNnaHsFWQ&index=2"
+            )
+            .as_ref()
+            .map(PlaylistId::as_str),
+            Some("PLVflNnaHsFWQ")
+        );
+        assert_eq!(
+            extract_playlist_id_from_input("PLVflNnaHsFWQ")
+                .as_ref()
+                .map(PlaylistId::as_str),
+            Some("PLVflNnaHsFWQ")
+        );
+        assert!(extract_playlist_id_from_input("   ").is_none());
+
+        // 2. Save remote playlist + merge two playlists with automatic deduplication
+        let store = AppStore::new(true);
+        let seeded: Vec<_> = store
+            .feed_items
+            .with_untracked(|items| items.iter().take(2).map(|f| f.video.clone()).collect());
+        assert!(seeded.len() >= 2);
+        let remote_a = PlaylistSummary {
+            id: PlaylistId::try_new("PLSeriesOne01").expect("pl id"),
+            title: "Series One".to_owned(),
+            description: "First teaching series".to_owned(),
+            item_count: 1,
+            thumbnail_url: seeded[0].thumbnail_url.clone(),
+            is_local: false,
+            is_protected: false,
+            updated_at_unix: 0,
+        };
+        let entries_a = vec![PlaylistEntry {
+            entry_id: "a:0".to_owned(),
+            video: seeded[0].clone(),
+            position: 0,
+            added_at_unix: 0,
+        }];
+        store.save_youtube_playlist_as_local(remote_a, Some(entries_a));
+        let saved_a_id = store
+            .active_playlist_id
+            .get_untracked()
+            .expect("saved A active");
+
+        let remote_b = PlaylistSummary {
+            id: PlaylistId::try_new("PLSeriesTwo02").expect("pl id"),
+            title: "Series Two".to_owned(),
+            description: "Second series with overlap".to_owned(),
+            item_count: 2,
+            thumbnail_url: seeded[1].thumbnail_url.clone(),
+            is_local: false,
+            is_protected: false,
+            updated_at_unix: 0,
+        };
+        let entries_b = vec![
+            PlaylistEntry {
+                entry_id: "b:0".to_owned(),
+                video: seeded[0].clone(),
+                position: 0,
+                added_at_unix: 0,
+            },
+            PlaylistEntry {
+                entry_id: "b:1".to_owned(),
+                video: seeded[1].clone(),
+                position: 1,
+                added_at_unix: 0,
+            },
+        ];
+        store.save_youtube_playlist_as_local(remote_b, Some(entries_b));
+        let saved_b_id = store
+            .active_playlist_id
+            .get_untracked()
+            .expect("saved B active");
+
+        // Combining Series B into Series A should skip duplicate seeded[0] and add seeded[1].
+        store.merge_local_playlist_into(&saved_b_id, &saved_a_id);
+        let combined = store
+            .playlist_entries
+            .with_untracked(|m| m.get(saved_a_id.as_str()).cloned().unwrap_or_default());
+        assert_eq!(combined.len(), 2);
+
+        // 3. Playlist time-to-finish calculator + speed scaling
+        let stats = store.compute_playlist_duration_stats(&combined);
+        let expected_total =
+            seeded[0].duration_secs.unwrap_or(0) + seeded[1].duration_secs.unwrap_or(0);
+        assert_eq!(stats.total_secs, expected_total);
+        assert_eq!(stats.known_count, 2);
+        assert_eq!(PlaylistDurationStats::time_at_speed(3_600, 1.5), 2_400);
+        assert_eq!(PlaylistDurationStats::time_at_speed(3_600, 2.0), 1_800);
+        assert_eq!(format_playlist_total_time(5_400), "1h 30m");
+        assert_eq!(format_playlist_total_time(90_000), "1d 1h 00m");
+
+        store.active_playlist_id.set(Some(saved_a_id));
+        store.playlist_duration_speed.set(1.5);
+        store.navigate(AppRoute::Playlists);
+        mount_shell(store)
+    }
+
+    #[test]
+    fn headless_playlist_save_combine_and_duration_calculator() -> Result<(), String> {
+        let mut app = Headless::start(desktop_config(Root::of::<
+            TestPlaylistSaveCombineAndDurationApp,
+        >()))
+        .map_err(|e| e.to_string())?;
+        app.wait_for("Series One")?;
+        assert!(app.shows("+ Combine Playlist..."));
+        assert!(app.shows("Import YouTube"));
+        assert!(app.shows("Import FreeShow"));
+        assert!(app.shows("1.5x"));
+        assert!(app.shows("2.0x"));
+        Ok(())
+    }
+
+    #[component]
+    fn TestTypographySettingsApp() -> impl IntoElement {
+        use crate::ui::theme::compute_effective_font_scale;
+        use ecclesia_tube_core::{format_font_size_pt, parse_font_size_pt};
+
+        assert!((compute_effective_font_scale(100, 14.0) - 1.0).abs() < 0.001);
+        assert!((compute_effective_font_scale(100, 21.0) - 1.5).abs() < 0.001);
+        assert!((compute_effective_font_scale(120, 14.0) - 1.2).abs() < 0.001);
+        assert_eq!(parse_font_size_pt("12.34"), Some(12.34));
+        assert_eq!(parse_font_size_pt("12.34 pt"), Some(12.34));
+        assert_eq!(parse_font_size_pt("12,34"), Some(12.34));
+        assert_eq!(parse_font_size_pt("invalid"), None);
+        assert_eq!(format_font_size_pt(12.34), "12.34");
+        assert_eq!(format_font_size_pt(14.0), "14");
+
+        let store = AppStore::new(true);
+        store.set_app_font_family(Some("Georgia".to_owned()));
+        store.set_app_font_size_pt(12.34);
+        assert_eq!(
+            store.settings.with_untracked(|s| s
+                .appearance
+                .font_family
+                .as_deref()
+                .map(str::to_owned)),
+            Some("Georgia".to_owned())
+        );
+        assert!(
+            (store.settings.with_untracked(|s| s.appearance.font_size_pt) - 12.34).abs() < 0.001
+        );
+        store.settings_category.set(SettingsCategory::Appearance);
+        settings_panel_surface(store)
+    }
+
+    #[test]
+    fn headless_typography_settings_picker_and_font_scale() -> Result<(), String> {
+        let mut app = Headless::start(desktop_config(Root::of::<TestTypographySettingsApp>()))
+            .map_err(|e| e.to_string())?;
+        app.wait_for("App Typography (Font Family & Default Font Size)")?;
+        assert!(app.shows("Active Font: Georgia (12.34 pt)"));
+        assert!(app.shows("System Default (OS UI Font)"));
+        assert!(app.shows("Left Sidebar & Subscribed Channels"));
+        assert!(app.shows("3 per row"));
+        Ok(())
+    }
+
+    #[component]
+    fn TestResizableSidebarChannelsGridApp() -> impl IntoElement {
+        use ecclesia_tube_core::SidebarChannelsLayout;
+
+        let store = AppStore::new(true);
+        store.set_sidebar_width_live(260.0);
+        store.commit_sidebar_width();
+        assert!((store.sidebar_width_px.get_untracked() - 260.0).abs() < 0.5);
+        store.set_sidebar_channels_layout(SidebarChannelsLayout::Grid);
+        store.set_sidebar_channels_grid_columns(4);
+        assert_eq!(store.sidebar_channels_grid_columns(), 4);
+        mount_shell(store)
+    }
+
+    #[test]
+    fn headless_resizable_sidebar_and_channels_grid_mount_cleanly() -> Result<(), String> {
+        let mut app = Headless::start(desktop_config(Root::of::<
+            TestResizableSidebarChannelsGridApp,
+        >()))
+        .map_err(|e| e.to_string())?;
+        app.wait_for("label:Resize Left Sidebar")?;
+        app.wait_for("label:Grid view (larger channel icons)")?;
+        app.wait_for("label:Open Systems Lab")?;
+        Ok(())
+    }
+
+    #[component]
+    fn TestLocalMediaAndRecapApp() -> impl IntoElement {
+        use ecclesia_tube_core::{AudioEqPreset, SubtitleStylePreset};
+
+        let store = AppStore::new(true);
+        store.apply_audio_eq_preset(AudioEqPreset::VoiceClarity);
+        store.apply_subtitle_style_preset(SubtitleStylePreset::StreamingYellow);
+        assert!(
+            store
+                .settings
+                .with_untracked(|s| s.player.enhancements.equalizer.enabled)
+        );
+        assert_eq!(
+            store
+                .settings
+                .with_untracked(|s| s.player.subtitle_style.text_color_hex.clone()),
+            "#FFD84D"
+        );
+        store.switch_to_local_workspace();
+        mount_shell(store)
+    }
+
+    #[test]
+    fn headless_local_media_workspace_and_studio_presets_mount_cleanly() -> Result<(), String> {
+        let mut app = Headless::start(desktop_config(Root::of::<TestLocalMediaAndRecapApp>()))
+            .map_err(|e| e.to_string())?;
+        app.wait_for("Local Media Workspace")?;
+        assert!(app.shows("Open Files..."));
+        assert!(app.shows("Add Folder..."));
+        assert!(app.shows("Year in Review"));
+        Ok(())
+    }
+
+    #[component]
+    fn TestYearRecapStoryApp() -> impl IntoElement {
+        let store = AppStore::new(true);
+        store.open_year_recap();
+        mount_shell(store)
+    }
+
+    #[test]
+    fn headless_year_recap_story_mounts_cleanly() -> Result<(), String> {
+        let mut app = Headless::start(desktop_config(Root::of::<TestYearRecapStoryApp>()))
+            .map_err(|e| e.to_string())?;
+        app.wait_for("100% Private Local Recap")?;
+        assert!(app.shows("Export HTML Poster"));
         Ok(())
     }
 }

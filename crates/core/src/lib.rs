@@ -16,7 +16,8 @@ pub mod workspace;
 
 pub use appearance::{
     AppIconStyle, CaptionBoxStyle, CaptionColorPolicy, CaptionGeometry, ICON_VARIANT_COUNT,
-    IconColorMode, LayoutDensity, TabBarStyle, ThemeFamily, ThemeMode, UiLayoutStyle,
+    IconColorMode, LayoutDensity, SidebarChannelsLayout, TabBarStyle, ThemeFamily, ThemeMode,
+    UiLayoutStyle,
 };
 pub use contracts::{EnrichmentSource, MediaSource, PlayerBackend};
 pub use enrichment::{
@@ -30,32 +31,43 @@ pub use filter::{
 };
 pub use id::{ChannelId, DownloadId, FolderId, PackId, PlaylistId, ProfileId, TabId, VideoId};
 pub use library::{
-    ChannelWatchStat, DownloadKind, DownloadRecord, DownloadStatus, HistoryEntry, PackKind,
-    Profile, SavedSearch, SearchDateFilter, SearchDurationFilter, SearchFeatureFilter,
-    SearchFilters, SearchHistoryEntry, SearchResultItem, SearchResults, SearchSortOrder,
-    SearchTypeFilter, StudyNoteRecord, Subscription, SubscriptionFolder, SyncTransportKind,
-    WatchHistoryStats, WatchedProgressMode,
+    ChannelWatchStat, DownloadKind, DownloadRecord, DownloadStatus, HistoryEntry, LocalMediaFolder,
+    LocalMediaItem, LocalMediaKind, PackKind, PlaybackSessionEvent, PlaybackSourceKind, Profile,
+    RecapChannelRank, RecapFormatSplit, RecapPeriod, RecapVideoRank, SavedSearch, SearchDateFilter,
+    SearchDurationFilter, SearchFeatureFilter, SearchFilters, SearchHistoryEntry, SearchResultItem,
+    SearchResults, SearchSortOrder, SearchTypeFilter, StudyNoteRecord, Subscription,
+    SubscriptionFolder, SyncTransportKind, WatchHistoryStats, WatchedProgressMode, WorkspaceKind,
+    YearRecapSummary, build_local_media_item, classify_media_extension, compute_listener_persona,
+    format_recap_duration, local_media_id_for_path, parse_media_filename_metadata,
+    scan_local_media_directory,
 };
 pub use media::{
     AbLoopRange, AudioStream, AudioTrack, CaptionTrack, ChannelDetails, ChannelSummary, Chapter,
-    Comment, CommunityPost, ExternalPlayerPreset, FeedItem, FeedKind, LiveChatEntry, MediaQuality,
-    MuteMode, PlaybackSnapshot, PlaybackState, PlayerCapabilities, PlayerEngineKind, PlaylistEntry,
-    PlaylistSummary, StoryboardSpec, StreamFormatMode, StreamManifest, VideoDetails,
-    VideoPlayability, VideoStream, VideoSummary, ViewingMode,
+    Comment, CommunityPost, ExternalPlayerPreset, FeedItem, FeedKind, LiveChatEntry,
+    MediaPlatformKind, MediaQuality, MuteMode, PlaybackSnapshot, PlaybackState, PlayerCapabilities,
+    PlayerEngineKind, PlaylistEntry, PlaylistSummary, StoryboardSpec, StreamFormatMode,
+    StreamManifest, VideoDetails, VideoPlayability, VideoStream, VideoSummary, ViewingMode,
 };
 pub use queue::{QueueInsertPosition, QueueItem, QueueLoopMode, QueueShuffleMode, WatchQueue};
 pub use settings::{
-    AppSettings, AppearanceSettings, AudioEnhancementSettings, AutoplayPolicy, BackendPreference,
-    CinemaDimmingSettings, ControlBarPlacement, CustomThemePaletteOverride, DistractionSettings,
-    DownloadsSettings, EnhancementBarControls, EnrichmentSettings, ExternalLinkHandling,
-    FeedSortOrder, GeneralSettings, HistorySort, LandingPage, LibraryUiSettings, ListLayout,
-    MiniPlayerCorner, MiniPlayerSize, ParentalSettings, PlayerEnhancementSettings, PlayerSettings,
-    PlaylistIndexSort, PlaylistItemSort, PrivacySettings, ProxyInstanceProtocol, ProxyProtocol,
-    ProxySettings, ScreenshotDestination, ScreenshotFormat, ScrollMiniPlayerSettings,
-    SettingsError, ShortcutSettings, ShortsBehavior, SidebarMode, SubscriptionsSettings,
-    SyncSettings, ThumbnailPreference, VideoCodecPreference, VideoFilterPreset,
-    VideoFilterSettings, VideoRotation, VideoTransformSettings, WheelAction, WheelControlSettings,
-    WindowSettings,
+    AUDIO_EQ_BAND_FREQS_HZ, AppSettings, AppearanceSettings, AudioEnhancementSettings,
+    AudioEqPreset, AudioEqualizerSettings, AutoplayPolicy, BackendPreference,
+    CinemaDimmingSettings, ControlBarPlacement, CustomThemePaletteOverride,
+    DEFAULT_APP_FONT_SIZE_PT, DEFAULT_SIDEBAR_CHANNELS_GRID_COLUMNS, DEFAULT_SIDEBAR_WIDTH_PX,
+    DistractionSettings, DownloadsSettings, EnhancementBarControls, EnrichmentSettings,
+    ExternalLinkHandling, FeedSortOrder, GeneralSettings, HdrToneMappingMode, HistorySort,
+    LandingPage, LibraryUiSettings, ListLayout, MAX_APP_FONT_SIZE_PT,
+    MAX_SIDEBAR_CHANNELS_GRID_COLUMNS, MAX_SIDEBAR_WIDTH_PX, MIN_APP_FONT_SIZE_PT,
+    MIN_SIDEBAR_CHANNELS_GRID_COLUMNS, MIN_SIDEBAR_WIDTH_PX, MiniPlayerCorner, MiniPlayerSize,
+    ParentalSettings, PlayerEnhancementSettings, PlayerSettings, PlaylistIndexSort,
+    PlaylistItemSort, PrivacySettings, ProxyInstanceProtocol, ProxyProtocol, ProxySettings,
+    ScreenshotDestination, ScreenshotFormat, ScrollMiniPlayerSettings, SettingsError,
+    ShortcutSettings, ShortsBehavior, SidebarMode, SubscriptionsSettings, SubtitleAlignX,
+    SubtitleAlignY, SubtitleAssOverride, SubtitleBorderStyle, SubtitleStylePreset,
+    SubtitleStyleSettings, SyncSettings, ThumbnailPreference, VideoCodecPreference,
+    VideoFilterPreset, VideoFilterSettings, VideoQualityShaderSettings, VideoRotation,
+    VideoTransformSettings, VideoUpscalePreset, WheelAction, WheelControlSettings, WindowSettings,
+    format_font_size_pt, normalize_font_size_pt, parse_font_size_pt,
 };
 pub use shortcuts::{
     ConflictPolicy, KeyChord, KeyCode, Modifiers, ParseKeyChordError, ShortcutAction,
@@ -97,6 +109,14 @@ mod tests {
         assert_send_sync::<UiLayoutStyle>();
         assert_send_sync::<ControlBarPlacement>();
         assert_send_sync::<EnhancementBarControls>();
+        assert_send_sync::<WorkspaceKind>();
+        assert_send_sync::<LocalMediaItem>();
+        assert_send_sync::<LocalMediaFolder>();
+        assert_send_sync::<YearRecapSummary>();
+        assert_send_sync::<AudioEqualizerSettings>();
+        assert_send_sync::<VideoQualityShaderSettings>();
+        assert_send_sync::<SubtitleStyleSettings>();
+        assert_send_sync::<MediaPlatformKind>();
     };
 
     #[test]

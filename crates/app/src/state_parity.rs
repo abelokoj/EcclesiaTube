@@ -18,10 +18,11 @@ use ecclesia_tube_core::{
     AbLoopRange, ChannelFilterOverride, ChannelId, ConflictPolicy, ContentFilterEngine,
     DeArrowBranding, DownloadId, DownloadKind, DownloadRecord, DownloadStatus,
     ExternalLinkHandling, FeedKind, FilterSurface, FolderId, HistoryEntry, KeyChord, MediaQuality,
-    MediaSource, MuteMode, PackId, PlaybackState, PlaylistId, ProfileId, QueueInsertPosition,
-    QueueLoopMode, QueueShuffleMode, SavedSearch, SearchResultItem, ShortcutAction, ShortcutPreset,
-    ShortcutRegistry, SponsorVoteKind, StreamFormatMode, SubscriptionFolder, SyncSettings,
-    SyncTransportKind, TabId, VideoFilterContext, VideoId, VideoSummary, ViewingMode, WatchQueue,
+    MediaSource, MuteMode, PackId, PlaybackState, PlaylistEntry, PlaylistId, PlaylistSummary,
+    ProfileId, QueueInsertPosition, QueueLoopMode, QueueShuffleMode, SavedSearch, SearchResultItem,
+    ShortcutAction, ShortcutPreset, ShortcutRegistry, SponsorVoteKind, StreamFormatMode,
+    SubscriptionFolder, SyncSettings, SyncTransportKind, TabId, VideoFilterContext, VideoId,
+    VideoSummary, ViewingMode, WatchQueue,
 };
 use ecclesia_tube_downloads::{
     DownloadEvent, DownloadManager, DownloadManagerConfig, DownloadRequest,
@@ -46,7 +47,7 @@ use ecclesia_tube_platform::{
 use ecclesia_tube_player::select_media_streams_with_prefs;
 use ecclesia_tube_store::{
     ALL_CHANNELS_PROFILE_ID, DuplicatePolicy, ExchangeFormat, FolderTreeNode,
-    StoredChannelOverride, WatchedRemovalPolicy,
+    LOCAL_MEDIA_PROFILE_ID, StoredChannelOverride, WatchedRemovalPolicy,
 };
 use ecclesia_tube_sync::{
     LanPeerTransport, LocalFolderTransport, LogicalClock, SyncConfig, SyncCoordinator, SyncState,
@@ -57,9 +58,9 @@ use nsh_core::prelude::*;
 
 use crate::state::{
     AppRoute, AppStore, AutoplayNextCountdown, ChannelExtraTab, CommentsSort, DataExportKind,
-    DownloadLiveTelemetry, EnhancementPopover, ExploreTab, FolderTreeRow, RemovedPlaylistItemUndo,
-    SettingsCategory, SkippedSegmentToast, SponsorPromptState, WatchDrawerTab, make_pack_cards,
-    unix_now,
+    DownloadLiveTelemetry, EnhancementPopover, ExploreTab, FolderTreeRow, PlaylistDurationStats,
+    PlaylistMergeSource, RemovedPlaylistItemUndo, SettingsCategory, SkippedSegmentToast,
+    SponsorPromptState, WatchDrawerTab, make_pack_cards, unix_now,
 };
 
 fn startup_deep_link_slot() -> &'static Mutex<Option<String>> {
@@ -121,6 +122,39 @@ fn strip_tracking_params_from_url(raw: &str) -> String {
     } else {
         format!("{base}?{}", kept.join("&"))
     }
+}
+
+/// Extracts a canonical [`PlaylistId`] from a pasted YouTube playlist URL (`?list=PL...`) or raw
+/// playlist identifier (`PL...`, `OLAK5uy_...`, `UU...`).
+pub(crate) fn extract_playlist_id_from_input(raw: &str) -> Option<PlaylistId> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(DeepLinkTarget::Playlist(pid)) = parse_deep_link(trimmed) {
+        return Some(pid);
+    }
+    if let Some((_, query)) = trimmed.split_once('?') {
+        for pair in query.split('&') {
+            if let Some(val) = pair
+                .strip_prefix("list=")
+                .or_else(|| pair.strip_prefix("LIST="))
+            {
+                let cleaned = val.split('#').next().unwrap_or(val).trim();
+                if let Ok(pid) = PlaylistId::try_new(cleaned) {
+                    return Some(pid);
+                }
+            }
+        }
+    }
+    if !trimmed.contains("://")
+        && !trimmed.contains('/')
+        && !trimmed.chars().any(char::is_whitespace)
+        && trimmed.len() >= 6
+    {
+        return PlaylistId::try_new(trimmed).ok();
+    }
+    None
 }
 
 /// Parameters bundled for one channel continuation page fetch.
@@ -593,6 +627,9 @@ impl AppStore {
 
     /// Switches the active workspace profile and reloads its scoped folders, subscriptions,
     /// folder memberships, and cached feeds immediately from SQLite.
+    ///
+    /// Automatically enters the dedicated Local Media hub when selecting a Local Media workspace
+    /// and returns to Subscriptions when switching back to an Online workspace from Local Media.
     pub(crate) fn switch_profile(&self, profile_id: ProfileId) {
         if self.active_profile_id.get_untracked() == profile_id {
             return;
@@ -602,14 +639,25 @@ impl AppStore {
         if !self.is_in_memory {
             self.hydrate_from_sqlite();
         }
-        let name = self.profiles.with_untracked(|list| {
+        let (name, is_local) = self.profiles.with_untracked(|list| {
             list.iter()
                 .find(|p| p.id == profile_id)
-                .map(|p| p.name.clone())
-                .unwrap_or_else(|| profile_id.as_str().to_owned())
+                .map(|p| (p.name.clone(), p.is_local_media()))
+                .unwrap_or_else(|| {
+                    (
+                        profile_id.as_str().to_owned(),
+                        profile_id.as_str() == LOCAL_MEDIA_PROFILE_ID,
+                    )
+                })
         });
+        let cur_route = self.current_route_untracked();
+        if is_local && !matches!(cur_route, AppRoute::Watch(_) | AppRoute::LocalMedia) {
+            self.navigate(AppRoute::LocalMedia);
+        } else if !is_local && matches!(cur_route, AppRoute::LocalMedia) {
+            self.navigate(AppRoute::Subscriptions);
+        }
         self.status_toast
-            .set(Some(format!("Switched workspace profile to {name}")));
+            .set(Some(format!("Switched workspace to {name}")));
     }
 
     /// Renames a local workspace profile in SQLite and reactive state.
@@ -652,11 +700,16 @@ impl AppStore {
         }
     }
 
-    /// Deletes a custom profile (rejecting `All Channels`), falling back to `All Channels`.
+    /// Deletes a custom profile (rejecting `All Channels` and `Local Media`), falling back to `All Channels`.
     pub(crate) fn delete_profile(&self, profile_id: &ProfileId) {
         if profile_id.as_str() == ALL_CHANNELS_PROFILE_ID {
             self.status_toast
-                .set(Some("All Channels profile cannot be deleted.".to_owned()));
+                .set(Some("All Channels workspace cannot be deleted.".to_owned()));
+            return;
+        }
+        if profile_id.as_str() == LOCAL_MEDIA_PROFILE_ID {
+            self.status_toast
+                .set(Some("Local Media workspace cannot be deleted.".to_owned()));
             return;
         }
         self.db.with(|db| {
@@ -1110,6 +1163,8 @@ impl AppStore {
                     self.shortcuts_modal_open.set(false);
                 } else if self.playlist_picker_video.with_untracked(Option::is_some) {
                     self.playlist_picker_video.set(None);
+                } else if self.playlist_merge_source.with_untracked(Option::is_some) {
+                    self.playlist_merge_source.set(None);
                 } else if self.is_fullscreen_untracked() {
                     self.exit_fullscreen();
                 } else if self.active_enhancement_popover.get_untracked()
@@ -2042,23 +2097,38 @@ impl AppStore {
         ));
     }
 
-    /// Steps forward (`+1`) or backward (`-1`) by one single video frame while paused.
+    /// Steps forward (`+1`) or backward (`-1`) by one single video frame while paused using
+    /// native `libmpv` `frame-step` / `frame-back-step`.
     pub(crate) fn step_frame(&self, delta: i8) {
         if !matches!(self.current_route_untracked(), AppRoute::Watch(_)) {
             return;
         }
         self.set_playing(false);
-        let fps = self
-            .native_telemetry
-            .with_untracked(|t| t.fps)
-            .filter(|f| f.is_finite() && *f > 1.0)
-            .unwrap_or(30.0);
-        let frame_secs = 1.0 / fps;
-        let cur = self.playback_pos_secs.get_untracked();
-        let next = (cur + f64::from(delta) * frame_secs).max(0.0);
-        self.playback_pos_secs.set(next);
-        if let Some(engine) = self.mpv_engine_arc() {
-            let _ = engine.seek_exact(next);
+        let stepped = self.mpv_engine_arc().is_some_and(|engine| {
+            if !engine.is_available() {
+                return false;
+            }
+            if delta >= 0 {
+                engine.frame_step().is_ok()
+            } else {
+                engine.frame_back_step().is_ok()
+            }
+        });
+        if stepped {
+            self.poll_native_telemetry_once();
+        } else {
+            let fps = self
+                .native_telemetry
+                .with_untracked(|t| t.fps)
+                .filter(|f| f.is_finite() && *f > 1.0)
+                .unwrap_or(30.0);
+            let frame_secs = 1.0 / fps;
+            let cur = self.playback_pos_secs.get_untracked();
+            let next = (cur + f64::from(delta) * frame_secs).max(0.0);
+            self.playback_pos_secs.set(next);
+            if let Some(engine) = self.mpv_engine_arc() {
+                let _ = engine.seek_exact(next);
+            }
         }
         self.show_osd(if delta >= 0 { "Frame +1" } else { "Frame -1" });
     }
@@ -3460,38 +3530,393 @@ impl AppStore {
     }
 
     /// Saves the currently loaded remote playlist as a persistent local playlist in SQLite.
+    /// When additional pagination pages exist beyond what is currently loaded, fetches the full
+    /// playlist automatically before saving.
     pub(crate) fn save_remote_playlist_locally(&self) {
-        let Some(mut summary) = self.remote_playlist_summary.get_untracked() else {
+        let Some(summary) = self.remote_playlist_summary.get_untracked() else {
             return;
         };
-        let entries = self.remote_playlist_entries.get_untracked();
+        let has_more = self
+            .remote_playlist_continuation
+            .with_untracked(Option::is_some);
+        let preloaded = (!has_more).then(|| self.remote_playlist_entries.get_untracked());
+        self.save_youtube_playlist_as_local(summary, preloaded);
+    }
+
+    /// Saves any YouTube / remote playlist as a persistent local playlist in SQLite (fetching
+    /// its full video list automatically when `preloaded_entries` is `None`).
+    pub(crate) fn save_youtube_playlist_as_local(
+        &self,
+        summary: PlaylistSummary,
+        preloaded_entries: Option<Vec<PlaylistEntry>>,
+    ) {
+        if let Some(entries) = preloaded_entries {
+            self.persist_new_local_playlist(summary, entries);
+            return;
+        }
+        if self.is_in_memory {
+            self.persist_new_local_playlist(summary, Vec::new());
+            return;
+        }
+        let Some(router) = self.router_arc() else {
+            return;
+        };
+        let pid = summary.id.clone();
+        let label = summary.title.clone();
+        self.playlist_merge_busy.set(true);
+        self.show_transient_toast(
+            format!("Saving playlist \"{label}\"..."),
+            Duration::from_secs(3),
+        );
+        let this = *self;
+        self.spawn_on_root(async move {
+            let res = blocking(move || router.fetch_playlist(&pid)).await;
+            this.playlist_merge_busy.set(false);
+            match res {
+                Ok(Ok((mut fetched_summary, entries))) => {
+                    if fetched_summary.thumbnail_url.is_none() {
+                        fetched_summary.thumbnail_url = summary.thumbnail_url;
+                    }
+                    if fetched_summary.title.trim().is_empty() {
+                        fetched_summary.title = summary.title;
+                    }
+                    this.persist_new_local_playlist(fetched_summary, entries);
+                }
+                Ok(Err(err)) => {
+                    this.status_toast
+                        .set(Some(format!("Unable to save playlist \"{label}\": {err}")));
+                }
+                Err(err) => {
+                    this.status_toast
+                        .set(Some(format!("Playlist worker error: {err}")));
+                }
+            }
+        });
+    }
+
+    fn persist_new_local_playlist(
+        &self,
+        mut summary: PlaylistSummary,
+        entries: Vec<PlaylistEntry>,
+    ) {
         let seq = self.alloc_seq();
         let Ok(local_id) = PlaylistId::try_new(format!("local-{}-{seq}", summary.id.as_str()))
         else {
             return;
         };
+        let now = unix_now();
         summary.id = local_id.clone();
         summary.is_local = true;
         summary.is_protected = false;
         summary.item_count = entries.len();
-        summary.updated_at_unix = unix_now();
+        if summary.thumbnail_url.is_none() {
+            summary.thumbnail_url = entries.first().and_then(|e| e.video.thumbnail_url.clone());
+        }
+        summary.updated_at_unix = now;
+        let normalized_entries: Vec<PlaylistEntry> = entries
+            .into_iter()
+            .enumerate()
+            .map(|(idx, mut e)| {
+                e.position = idx;
+                e.added_at_unix = now;
+                if e.entry_id.trim().is_empty() {
+                    e.entry_id = format!("{}:{idx}:{seq}", e.video.id.as_str());
+                }
+                e
+            })
+            .collect();
         self.db.with(|db| {
             if let Some(store) = db.borrow().as_ref() {
                 let _ = store.create_playlist(&summary);
-                for entry in &entries {
+                for entry in &normalized_entries {
                     let _ =
                         store.add_playlist_item(&local_id, entry, DuplicatePolicy::AllowDuplicate);
                 }
             }
         });
         let title = summary.title.clone();
+        let count = normalized_entries.len();
         self.playlists.update(|pls| pls.push(summary));
         self.playlist_entries.update(|map| {
-            map.insert(local_id.as_str().to_owned(), entries);
+            map.insert(local_id.as_str().to_owned(), normalized_entries);
         });
         self.active_playlist_id.set(Some(local_id));
-        self.status_toast
-            .set(Some(format!("Saved local copy of playlist: {title}")));
+        self.show_transient_toast(
+            format!("Saved local playlist \"{title}\" ({count} videos)"),
+            Duration::from_secs(3),
+        );
+    }
+
+    /// Opens the Combine / Merge Playlist modal to add a remote YouTube playlist into any saved
+    /// local playlist (or save it as a new local playlist).
+    pub(crate) fn open_merge_remote_playlist_modal(
+        &self,
+        summary: PlaylistSummary,
+        preloaded_entries: Option<Vec<PlaylistEntry>>,
+    ) {
+        self.playlist_merge_url_draft.set(String::new());
+        self.playlist_merge_source
+            .set(Some(PlaylistMergeSource::Remote {
+                summary,
+                entries: preloaded_entries,
+            }));
+    }
+
+    /// Opens the Combine / Merge Playlist modal to add another saved playlist or pasted YouTube
+    /// playlist URL/ID into `target_id`.
+    pub(crate) fn open_combine_into_playlist_modal(&self, target_id: PlaylistId) {
+        let target_title = self
+            .playlists
+            .with_untracked(|pls| {
+                pls.iter()
+                    .find(|p| p.id == target_id)
+                    .map(|p| p.title.clone())
+            })
+            .unwrap_or_else(|| target_id.as_str().to_owned());
+        self.playlist_merge_url_draft.set(String::new());
+        self.playlist_merge_source
+            .set(Some(PlaylistMergeSource::IntoTarget {
+                target_id,
+                target_title,
+            }));
+    }
+
+    /// Combines all non-duplicate entries from saved playlist `source_id` into `target_id`.
+    pub(crate) fn merge_local_playlist_into(&self, source_id: &PlaylistId, target_id: &PlaylistId) {
+        if source_id == target_id {
+            return;
+        }
+        let source_entries = self
+            .playlist_entries
+            .with_untracked(|map| map.get(source_id.as_str()).cloned().unwrap_or_default());
+        let source_title = self
+            .playlists
+            .with_untracked(|pls| {
+                pls.iter()
+                    .find(|p| &p.id == source_id)
+                    .map(|p| p.title.clone())
+            })
+            .unwrap_or_else(|| source_id.as_str().to_owned());
+        self.append_entries_into_local_playlist(target_id, &source_title, source_entries);
+        self.playlist_merge_source.set(None);
+    }
+
+    /// Combines all non-duplicate entries from a remote YouTube playlist into `target_id`,
+    /// fetching the playlist automatically if `preloaded_entries` is `None`.
+    pub(crate) fn merge_remote_playlist_into(
+        &self,
+        summary: PlaylistSummary,
+        preloaded_entries: Option<Vec<PlaylistEntry>>,
+        target_id: PlaylistId,
+    ) {
+        if let Some(entries) = preloaded_entries {
+            self.append_entries_into_local_playlist(&target_id, &summary.title, entries);
+            self.playlist_merge_source.set(None);
+            return;
+        }
+        if self.is_in_memory {
+            self.append_entries_into_local_playlist(&target_id, &summary.title, Vec::new());
+            self.playlist_merge_source.set(None);
+            return;
+        }
+        let Some(router) = self.router_arc() else {
+            return;
+        };
+        let pid = summary.id.clone();
+        let src_title = summary.title.clone();
+        self.playlist_merge_busy.set(true);
+        self.show_transient_toast(
+            format!("Fetching \"{src_title}\" to combine..."),
+            Duration::from_secs(3),
+        );
+        let this = *self;
+        self.spawn_on_root(async move {
+            let res = blocking(move || router.fetch_playlist(&pid)).await;
+            this.playlist_merge_busy.set(false);
+            match res {
+                Ok(Ok((fetched, entries))) => {
+                    let label = if fetched.title.trim().is_empty() {
+                        src_title
+                    } else {
+                        fetched.title
+                    };
+                    this.append_entries_into_local_playlist(&target_id, &label, entries);
+                    this.playlist_merge_source.set(None);
+                }
+                Ok(Err(err)) => {
+                    this.status_toast
+                        .set(Some(format!("Unable to load playlist for merge: {err}")));
+                }
+                Err(err) => {
+                    this.status_toast
+                        .set(Some(format!("Playlist merge worker error: {err}")));
+                }
+            }
+        });
+    }
+
+    /// Parses a pasted YouTube playlist URL or raw playlist ID, fetches all its videos, and
+    /// combines them into saved playlist `target_id`.
+    pub(crate) fn merge_youtube_playlist_url_into(&self, raw_input: String, target_id: PlaylistId) {
+        let Some(playlist_id) = extract_playlist_id_from_input(&raw_input) else {
+            self.status_toast.set(Some(
+                "Enter a valid YouTube playlist URL (?list=...) or playlist ID (for example PL...)."
+                    .to_owned(),
+            ));
+            return;
+        };
+        let placeholder = PlaylistSummary {
+            id: playlist_id.clone(),
+            title: format!("Playlist {}", playlist_id.as_str()),
+            description: String::new(),
+            item_count: 0,
+            thumbnail_url: None,
+            is_local: false,
+            is_protected: false,
+            updated_at_unix: 0,
+        };
+        self.merge_remote_playlist_into(placeholder, None, target_id);
+    }
+
+    fn append_entries_into_local_playlist(
+        &self,
+        target_id: &PlaylistId,
+        source_label: &str,
+        incoming: Vec<PlaylistEntry>,
+    ) {
+        let now = unix_now();
+        let mut added_entries = Vec::new();
+        let mut skipped = 0usize;
+        let mut next_len = 0usize;
+        let mut first_thumb: Option<String> = None;
+
+        self.playlist_entries.update(|map| {
+            let entries = map.entry(target_id.as_str().to_owned()).or_default();
+            let mut existing_ids: HashSet<String> = entries
+                .iter()
+                .map(|e| e.video.id.as_str().to_owned())
+                .collect();
+            for item in incoming {
+                if !existing_ids.insert(item.video.id.as_str().to_owned()) {
+                    skipped += 1;
+                    continue;
+                }
+                let seq = self.alloc_seq();
+                let pos = entries.len();
+                let new_entry = PlaylistEntry {
+                    entry_id: format!("{}:{pos}:{seq}", item.video.id.as_str()),
+                    video: item.video,
+                    position: pos,
+                    added_at_unix: now,
+                };
+                added_entries.push(new_entry.clone());
+                entries.push(new_entry);
+            }
+            next_len = entries.len();
+            first_thumb = entries.first().and_then(|e| e.video.thumbnail_url.clone());
+        });
+
+        let added_count = added_entries.len();
+        self.db.with(|db| {
+            if let Some(store) = db.borrow().as_ref() {
+                for entry in &added_entries {
+                    let _ =
+                        store.add_playlist_item(target_id, entry, DuplicatePolicy::SkipIfPresent);
+                }
+            }
+        });
+
+        let mut target_title = target_id.as_str().to_owned();
+        self.playlists.update(|pls| {
+            if let Some(pl) = pls.iter_mut().find(|p| &p.id == target_id) {
+                pl.item_count = next_len;
+                pl.updated_at_unix = now;
+                if pl.thumbnail_url.is_none() {
+                    pl.thumbnail_url = first_thumb;
+                }
+                target_title = pl.title.clone();
+            }
+        });
+
+        let msg = if skipped > 0 {
+            format!(
+                "Combined {added_count} videos from \"{source_label}\" into \"{target_title}\" ({skipped} duplicates skipped)"
+            )
+        } else {
+            format!("Combined {added_count} videos from \"{source_label}\" into \"{target_title}\"")
+        };
+        self.show_transient_toast(msg, Duration::from_secs(4));
+    }
+
+    /// Copies a canonical YouTube playlist URL (`https://www.youtube.com/playlist?list=...`).
+    pub(crate) fn copy_playlist_url(&self, playlist_id: &PlaylistId) {
+        let url = format!(
+            "https://www.youtube.com/playlist?list={}",
+            playlist_id.as_str()
+        );
+        drop(set_clipboard_text(url.clone()));
+        self.show_transient_toast(
+            format!("Copied playlist URL: {url}"),
+            Duration::from_secs(2),
+        );
+    }
+
+    /// Calculates total duration, watched duration, and remaining time to finish across `entries`.
+    #[must_use]
+    pub(crate) fn compute_playlist_duration_stats(
+        &self,
+        entries: &[PlaylistEntry],
+    ) -> PlaylistDurationStats {
+        let mut stats = PlaylistDurationStats {
+            total_count: entries.len(),
+            ..PlaylistDurationStats::default()
+        };
+        for entry in entries {
+            if let Some(dur) = entry.video.duration_secs {
+                stats.known_count += 1;
+                stats.total_secs = stats.total_secs.saturating_add(dur);
+                let ratio = self
+                    .video_watch_progress_ratio(&entry.video.id)
+                    .unwrap_or(0.0)
+                    .clamp(0.0, 1.0);
+                let watched = ((dur as f64) * f64::from(ratio)).round() as u64;
+                let clamped_watched = watched.min(dur);
+                stats.watched_secs = stats.watched_secs.saturating_add(clamped_watched);
+                stats.remaining_secs = stats
+                    .remaining_secs
+                    .saturating_add(dur.saturating_sub(clamped_watched));
+            }
+        }
+        stats
+    }
+
+    /// Calculates total duration and remaining time across a video slice (such as Watch Queue).
+    #[must_use]
+    pub(crate) fn compute_videos_duration_stats(
+        &self,
+        videos: &[VideoSummary],
+    ) -> PlaylistDurationStats {
+        let mut stats = PlaylistDurationStats {
+            total_count: videos.len(),
+            ..PlaylistDurationStats::default()
+        };
+        for video in videos {
+            if let Some(dur) = video.duration_secs {
+                stats.known_count += 1;
+                stats.total_secs = stats.total_secs.saturating_add(dur);
+                let ratio = self
+                    .video_watch_progress_ratio(&video.id)
+                    .unwrap_or(0.0)
+                    .clamp(0.0, 1.0);
+                let watched = ((dur as f64) * f64::from(ratio)).round() as u64;
+                let clamped_watched = watched.min(dur);
+                stats.watched_secs = stats.watched_secs.saturating_add(clamped_watched);
+                stats.remaining_secs = stats
+                    .remaining_secs
+                    .saturating_add(dur.saturating_sub(clamped_watched));
+            }
+        }
+        stats
     }
 
     /// Opens the multi-playlist Add-to-Playlist modal for `video`.
@@ -4116,6 +4541,176 @@ impl AppStore {
         });
     }
 
+    /// Imports a YouTube / Google Takeout export (`.zip` archive, `subscriptions.csv`, playlist
+    /// `.csv`, `watch-history.json`, `watch-history.html`, `search-history.json`, or `.opml`).
+    pub(crate) fn import_youtube_export_from_file(&self) {
+        if self.is_in_memory {
+            return;
+        }
+        let profile_id = self.active_profile_id.get_untracked();
+        let this = *self;
+        self.spawn_on_root(async move {
+            let picked = file_dialog()
+                .title("Import YouTube / Google Takeout Export")
+                .filter(FileFilter::new(
+                    "YouTube Exports",
+                    ["zip", "csv", "json", "html", "htm", "opml", "xml", "db", "ndjson"],
+                ))
+                .open_file()
+                .await;
+            let Ok(Some(path)) = picked else {
+                return;
+            };
+            let file_name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("youtube-export")
+                .to_owned();
+            let Ok(Ok(bytes)) = blocking(move || std::fs::read(&path)).await else {
+                this.export_status
+                    .set(Some("Unable to read selected YouTube export file.".to_owned()));
+                return;
+            };
+            let now = unix_now();
+            let res = this.db.with(|db| match db.borrow().as_ref() {
+                Some(store) => store
+                    .import_youtube_export_bytes(&profile_id, &file_name, &bytes, now)
+                    .map_err(|e| e.to_string()),
+                None => Err("sqlite store unavailable".to_owned()),
+            });
+            match res {
+                Ok(report) => {
+                    this.hydrate_from_sqlite();
+                    let summary = format!(
+                        "YouTube import complete: {} subs, {} playlists ({} videos), {} history, {} searches (skipped {}).",
+                        report.subscriptions_imported,
+                        report.playlists_imported,
+                        report.playlist_items_imported,
+                        report.history_imported,
+                        report.search_history_imported,
+                        report.skipped_records
+                    );
+                    this.export_status.set(Some(summary.clone()));
+                    this.show_transient_toast(summary, Duration::from_secs(5));
+                }
+                Err(err) => {
+                    let msg = format!("YouTube import failed: {err}");
+                    this.export_status.set(Some(msg.clone()));
+                    this.status_toast.set(Some(msg));
+                }
+            }
+        });
+    }
+
+    /// Imports a FreeShow export (`.project`, `.show`, `.shows`, `.zip`, or `.json`) by extracting
+    /// all embedded YouTube video items into local playlists.
+    pub(crate) fn import_freeshow_export_from_file(&self) {
+        if self.is_in_memory {
+            return;
+        }
+        let this = *self;
+        self.spawn_on_root(async move {
+            let picked = file_dialog()
+                .title("Import FreeShow Export (.project / .show / .zip / .json)")
+                .filter(FileFilter::new(
+                    "FreeShow Exports",
+                    ["project", "show", "shows", "zip", "json"],
+                ))
+                .open_file()
+                .await;
+            let Ok(Some(path)) = picked else {
+                return;
+            };
+            let file_name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("freeshow.project")
+                .to_owned();
+            let Ok(Ok(bytes)) = blocking(move || std::fs::read(&path)).await else {
+                this.export_status.set(Some(
+                    "Unable to read selected FreeShow export file.".to_owned(),
+                ));
+                return;
+            };
+            let now = unix_now();
+            let res = this.db.with(|db| match db.borrow().as_ref() {
+                Some(store) => store
+                    .import_freeshow_export_bytes(&file_name, &bytes, now)
+                    .map_err(|e| e.to_string()),
+                None => Err("sqlite store unavailable".to_owned()),
+            });
+            match res {
+                Ok(report) => {
+                    this.hydrate_from_sqlite();
+                    let summary = format!(
+                        "FreeShow import complete: {} playlist(s), {} YouTube video(s) imported.",
+                        report.playlists_imported, report.playlist_items_imported
+                    );
+                    this.export_status.set(Some(summary.clone()));
+                    this.show_transient_toast(summary, Duration::from_secs(5));
+                }
+                Err(err) => {
+                    let msg = format!("FreeShow import failed: {err}");
+                    this.export_status.set(Some(msg.clone()));
+                    this.status_toast.set(Some(msg));
+                }
+            }
+        });
+    }
+
+    /// Auto-detects and imports an NDJSON database backup (`.db` / `.ndjson`) containing profiles,
+    /// subscriptions, playlists, or watch history.
+    pub(crate) fn import_ndjson_backup_from_file(&self) {
+        if self.is_in_memory {
+            return;
+        }
+        let profile_id = self.active_profile_id.get_untracked();
+        let this = *self;
+        self.spawn_on_root(async move {
+            let picked = file_dialog()
+                .title("Import NDJSON Database Backup (.db / .ndjson)")
+                .filter(FileFilter::new("NDJSON Backup", ["db", "ndjson", "json"]))
+                .open_file()
+                .await;
+            let Ok(Some(path)) = picked else {
+                return;
+            };
+            let Ok(Ok(payload)) = blocking(move || std::fs::read_to_string(&path)).await else {
+                this.export_status
+                    .set(Some("Unable to read selected NDJSON backup file.".to_owned()));
+                return;
+            };
+            let now = unix_now();
+            let res = this.db.with(|db| match db.borrow().as_ref() {
+                Some(store) => store
+                    .import_auto_ndjson_db(&profile_id, &payload, now)
+                    .map_err(|e| e.to_string()),
+                None => Err("sqlite store unavailable".to_owned()),
+            });
+            match res {
+                Ok(report) => {
+                    this.hydrate_from_sqlite();
+                    let summary = format!(
+                        "NDJSON import complete: {} profiles, {} subs, {} playlists ({} items), {} history (skipped {}).",
+                        report.profiles_imported,
+                        report.subscriptions_imported,
+                        report.playlists_imported,
+                        report.playlist_items_imported,
+                        report.history_imported,
+                        report.skipped_records
+                    );
+                    this.export_status.set(Some(summary.clone()));
+                    this.show_transient_toast(summary, Duration::from_secs(5));
+                }
+                Err(err) => {
+                    let msg = format!("NDJSON import failed: {err}");
+                    this.export_status.set(Some(msg.clone()));
+                    this.status_toast.set(Some(msg));
+                }
+            }
+        });
+    }
+
     // =========================================================================
     // 17. ENCRYPTED ZERO-KNOWLEDGE CRDT MULTI-DEVICE SYNC
     // =========================================================================
@@ -4601,7 +5196,10 @@ impl AppStore {
     /// library grid where `Ctrl+=`/`Ctrl+-`/`Ctrl+Wheel` zooms video card sizes.
     #[must_use]
     pub(crate) fn is_grid_zoom_route(&self) -> bool {
-        !matches!(self.current_route_untracked(), AppRoute::Watch(_))
+        !matches!(
+            self.current_route_untracked(),
+            AppRoute::Watch(_) | AppRoute::Recap
+        )
     }
 
     /// Returns the reactive multi-video grid zoom percentage (`50..=200`, default `100`).
@@ -4633,14 +5231,16 @@ impl AppStore {
             u16::try_from((cur + delta_pct).clamp(50, 200)).unwrap_or(100)
         });
         self.update_settings(|s| s.appearance.thumbnail_scale_percent = next);
-        self.status_toast
-            .set(Some(format!("Grid Zoom: {next}% (Ctrl+0 to reset)")));
+        self.show_transient_toast(
+            format!("Grid Zoom: {next}% (Ctrl+0 to reset)"),
+            Duration::from_secs(2),
+        );
     }
 
     /// Resets the multi-video grid zoom percentage back to `100%` (`Ctrl+0`).
     pub(crate) fn reset_grid_zoom(&self) {
         self.update_settings(|s| s.appearance.thumbnail_scale_percent = 100);
-        self.status_toast.set(Some("Grid Zoom: 100%".to_owned()));
+        self.show_transient_toast("Grid Zoom: 100%", Duration::from_secs(2));
     }
 
     /// Assigns or clears an optional group badge label on a workspace tab.
@@ -4719,6 +5319,12 @@ impl AppStore {
                         self.open_tab(AppRoute::Search(q.clone()), None, true);
                     }
                     self.execute_search(&q);
+                }
+                DeepLinkTarget::LocalFile(path) => {
+                    self.play_local_file_path(&path);
+                }
+                DeepLinkTarget::ExternalMediaUrl(url) => {
+                    self.open_external_media_url(url);
                 }
             }
         }

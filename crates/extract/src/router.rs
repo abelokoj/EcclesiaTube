@@ -10,9 +10,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ecclesia_tube_core::{
     ChannelDetails, ChannelId, Comment, CommunityPost, FeedItem, FeedKind, HeatmapBucket,
-    MediaError, MediaSource, PlaylistEntry, PlaylistId, PlaylistSummary, ProxyInstanceProtocol,
-    ProxySettings, SearchFilters, SearchResults, StreamManifest, VideoDetails, VideoId,
-    VideoSummary,
+    MediaError, MediaPlatformKind, MediaSource, PlaylistEntry, PlaylistId, PlaylistSummary,
+    ProxyInstanceProtocol, ProxySettings, SearchFilters, SearchResults, StreamManifest,
+    VideoDetails, VideoId, VideoSummary,
 };
 use ecclesia_tube_packs::{BinarySearchPolicy, PackManager};
 use serde::{Deserialize, Serialize};
@@ -23,6 +23,9 @@ use crate::innertube_extra::{
     ChannelAboutDetails, ChannelExtendedTab, ChannelHomeData, ChannelPlaylistsPage,
     ChannelPostsPage, ChannelVideosPage, ExploreCategory, LiveChatMode, LiveChatPage,
     RemotePlaylistPage,
+};
+use crate::multi_platform::{
+    UniversalMediaResult, extract_universal_media, extract_youtube_video_id,
 };
 use crate::piped_client::PipedInstanceClient;
 use crate::proxy::{DEFAULT_HTTP_TIMEOUT, ProxyCredentials, build_ureq_agent, format_proxy_uri};
@@ -607,6 +610,44 @@ impl ExtractionRouter {
             return Ok(items);
         }
         self.fetch_explore(ExploreCategory::All, None, true)
+    }
+
+    /// Extracts metadata, playable streams, and optional podcast episodes from any supported URL
+    /// across YouTube, PeerTube, Internet Archive, Vimeo, Dailymotion, Odysee, Podcast RSS/Atom
+    /// feeds, direct media URLs, and optional sidecar-backed platforms.
+    ///
+    /// # Errors
+    /// Returns [`ExtractError`] if the URL is invalid, unsupported, or extraction fails.
+    pub fn extract_universal_url(
+        &self,
+        raw_url: &str,
+    ) -> Result<UniversalMediaResult, ExtractError> {
+        let trimmed = raw_url.trim();
+        if trimmed.is_empty() {
+            return Err(ExtractError::Media(MediaError::Unavailable(
+                "media URL must not be empty".to_owned(),
+            )));
+        }
+
+        if MediaPlatformKind::detect_from_input(trimmed) == Some(MediaPlatformKind::YouTube) {
+            let video_id = extract_youtube_video_id(trimmed).ok_or_else(|| {
+                ExtractError::Media(MediaError::Unavailable(format!(
+                    "could not extract a YouTube video ID from `{trimmed}`"
+                )))
+            })?;
+            let (details, manifest) = self
+                .fetch_video_bundle(&video_id)
+                .map_err(ExtractError::Media)?;
+            return Ok(UniversalMediaResult {
+                platform: MediaPlatformKind::YouTube,
+                details,
+                manifest,
+                episodes: Vec::new(),
+            });
+        }
+
+        let sidecar = self.config.allow_sidecar_fallback.then_some(&self.sidecar);
+        extract_universal_media(&self.http_agent, trimmed, sidecar)
     }
 
     /// Fetches both [`VideoDetails`] and [`StreamManifest`] for `video_id` in one coordinated call

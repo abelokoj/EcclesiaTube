@@ -13,7 +13,10 @@ use ecclesia_tube_core::{
 use nsh_base::{button, theme};
 use nsh_core::prelude::*;
 
-use crate::state::{AppStore, BrowseLayout, PlaylistSort, SettingsCategory};
+use crate::state::{
+    AppStore, BrowseLayout, PlaylistDurationStats, PlaylistSort, SettingsCategory,
+    format_playlist_total_time,
+};
 use crate::ui::components::{
     BadgeTone, ButtonVariant, ControlSize, format_duration, ui_badge, ui_button, ui_empty_state,
     ui_icon_button, ui_input, ui_progress_bar, ui_section_header, ui_separator,
@@ -102,7 +105,12 @@ pub(crate) fn queue_view(store: AppStore) -> impl IntoElement {
                     .into_element();
                 }
 
-                let mut col = view().gap_2();
+                let q_stats = store.compute_videos_duration_stats(&items);
+                let mut col = view()
+                    .gap_2()
+                    .child((q_stats.total_secs > 0).then(|| {
+                        render_playlist_duration_bar(store, q_stats, is_modern)
+                    }));
                 for (idx, item) in items.into_iter().enumerate() {
                     let play_v = item.clone();
                     let next_v = item.clone();
@@ -285,6 +293,7 @@ pub(crate) fn playlists_view(store: AppStore) -> impl IntoElement {
                     .child(
                         view()
                             .flex_row()
+                            .flex_wrap()
                             .items_center()
                             .gap_2()
                             .child(
@@ -293,13 +302,25 @@ pub(crate) fn playlists_view(store: AppStore) -> impl IntoElement {
                                     "New local playlist name...".to_owned(),
                                     move |_| store.create_playlist(),
                                 )
-                                .w(px(280.0)),
+                                .w(px(260.0)),
                             )
                             .child(lib_action_button(
                                 store,
                                 "Create Playlist",
                                 true,
                                 move || store.create_playlist(),
+                            ))
+                            .child(lib_action_button(
+                                store,
+                                "Import YouTube",
+                                false,
+                                move || store.import_youtube_export_from_file(),
+                            ))
+                            .child(lib_action_button(
+                                store,
+                                "Import FreeShow",
+                                false,
+                                move || store.import_freeshow_export_from_file(),
                             )),
                     )
                     .child(
@@ -376,13 +397,36 @@ pub(crate) fn playlists_view(store: AppStore) -> impl IntoElement {
                     .gap_4()
                     // Left playlist sidebar list
                     .child(
-                        view().w(px(260.0)).gap_2().child(dynamic(move || {
+                        view().w(px(268.0)).gap_2().child(dynamic(move || {
                             let selected = store.active_playlist_id.get();
                             let is_modern = store.ui_layout_style() == UiLayoutStyle::CinemaModern;
+                            let blur_thumbs = store
+                                .settings
+                                .with_untracked(|s| s.distraction.blur_thumbnails);
+                            let entries_map = store.playlist_entries.get();
                             let mut col = view().gap_2();
                             for pl in store.playlists.get() {
                                 let pid = pl.id.clone();
                                 let is_cur = selected.as_ref() == Some(&pid);
+                                let pl_entries = entries_map
+                                    .get(pl.id.as_str())
+                                    .map(Vec::as_slice)
+                                    .unwrap_or(&[]);
+                                let cover_thumb = pl.thumbnail_url.clone().or_else(|| {
+                                    pl_entries
+                                        .first()
+                                        .and_then(|e| e.video.thumbnail_url.clone())
+                                });
+                                let stats = store.compute_playlist_duration_stats(pl_entries);
+                                let meta_sub = if stats.total_secs > 0 {
+                                    Some(SharedString::from(format_playlist_total_time(
+                                        stats.total_secs,
+                                    )))
+                                } else if pl.is_protected {
+                                    Some(SharedString::from("Built-in"))
+                                } else {
+                                    None
+                                };
                                 col = col.child(
                                     button()
                                         .on_press(move || {
@@ -392,7 +436,8 @@ pub(crate) fn playlists_view(store: AppStore) -> impl IntoElement {
                                         .items_center()
                                         .justify_between()
                                         .w_full()
-                                        .p_3()
+                                        .p_2()
+                                        .gap_2()
                                         .rounded_xl()
                                         .border_1()
                                         .border_color(move || {
@@ -413,7 +458,36 @@ pub(crate) fn playlists_view(store: AppStore) -> impl IntoElement {
                                         })
                                         .child(
                                             view()
+                                                .w(px(52.0))
+                                                .h(px(30.0))
+                                                .rounded_md()
+                                                .overflow_hidden()
+                                                .relative()
+                                                .bg(move || theme().muted)
+                                                .items_center()
+                                                .justify_center()
+                                                .child(icon_svg(
+                                                    IconId::Playlists,
+                                                    palette_fn,
+                                                    "muted-foreground",
+                                                    14.0,
+                                                ))
+                                                .child(match (cover_thumb, blur_thumbs) {
+                                                    (Some(url), false) => Some(
+                                                        image(url)
+                                                            .absolute()
+                                                            .inset_0()
+                                                            .w_full()
+                                                            .h_full()
+                                                            .object_fit(ResizeMode::Cover),
+                                                    ),
+                                                    _ => None,
+                                                }),
+                                        )
+                                        .child(
+                                            view()
                                                 .flex_1()
+                                                .min_w(px(0.0))
                                                 .gap_1()
                                                 .child(
                                                     text(pl.title)
@@ -424,9 +498,10 @@ pub(crate) fn playlists_view(store: AppStore) -> impl IntoElement {
                                                             theme().card_foreground
                                                         }),
                                                 )
-                                                .child(pl.is_protected.then(|| {
-                                                    text("Built-in")
+                                                .child(meta_sub.map(|sub| {
+                                                    text(sub)
                                                         .text_xs()
+                                                        .tabular_nums()
                                                         .text_color(move || {
                                                             theme().muted_foreground
                                                         })
@@ -518,11 +593,16 @@ pub(crate) fn playlists_view(store: AppStore) -> impl IntoElement {
 
                             let videos_for_play: Vec<VideoSummary> =
                                 entries.iter().map(|(_, e)| e.video.clone()).collect();
+                            let entries_for_stats: Vec<ecclesia_tube_core::PlaylistEntry> =
+                                entries.iter().map(|(_, e)| e.clone()).collect();
+                            let duration_stats =
+                                store.compute_playlist_duration_stats(&entries_for_stats);
                             let videos_for_shuffle = videos_for_play.clone();
                             let videos_for_reverse = videos_for_play.clone();
                             let videos_for_queue = videos_for_play.clone();
 
                             let pid_edit = active_id.clone();
+                            let pid_combine = active_id.clone();
                             let pid_del = active_id.clone();
                             let pid_dedup = active_id.clone();
                             let pid_watched = active_id.clone();
@@ -582,6 +662,17 @@ pub(crate) fn playlists_view(store: AppStore) -> impl IntoElement {
                                                         .flex_wrap()
                                                         .items_center()
                                                         .gap_1()
+                                                        .child(lib_action_button(
+                                                            store,
+                                                            "+ Combine Playlist...",
+                                                            false,
+                                                            move || {
+                                                                store
+                                                                    .open_combine_into_playlist_modal(
+                                                                        pid_combine.clone(),
+                                                                    );
+                                                            },
+                                                        ))
                                                         .child(ui_button(
                                                             "Rename / Edit",
                                                             ButtonVariant::Outline,
@@ -607,6 +698,12 @@ pub(crate) fn playlists_view(store: AppStore) -> impl IntoElement {
                                                         })),
                                                 ),
                                         )
+                                        // Live Playlist Time Calculator (Total / Remaining / Speed)
+                                        .child(render_playlist_duration_bar(
+                                            store,
+                                            duration_stats,
+                                            is_modern,
+                                        ))
                                         // Playback controls
                                         .child(
                                             view()
@@ -1035,111 +1132,141 @@ pub(crate) fn remote_playlist_view(store: AppStore) -> impl IntoElement {
                 .map(|s| s.description.clone())
                 .unwrap_or_default();
             let count = entries.len();
+            let remote_stats = store.compute_playlist_duration_stats(&entries);
+            let merge_summary = summary.clone();
+            let merge_entries = entries.clone();
             let videos_all: Vec<VideoSummary> = entries.iter().map(|e| e.video.clone()).collect();
             let videos_play = videos_all.clone();
             let videos_shuffle = videos_all.clone();
             let videos_queue = videos_all;
 
             let mut col = view().gap_4().child(
-                lib_row_surface(is_modern).gap_3().child(
-                    view()
-                        .flex_row()
-                        .flex_wrap()
-                        .items_center()
-                        .justify_between()
-                        .gap_3()
-                        .child(
-                            view()
-                                .flex_1()
-                                .gap_1()
-                                .child(
-                                    view()
-                                        .flex_row()
-                                        .items_center()
-                                        .gap_2()
-                                        .child(
-                                            text(title)
-                                                .role(AccessibilityRole::Header)
-                                                .text_lg()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(move || theme().card_foreground),
-                                        )
-                                        .child(ui_badge(
-                                            format!("{count} videos"),
-                                            BadgeTone::Primary,
-                                        )),
-                                )
-                                .child((!desc.trim().is_empty()).then(|| {
-                                    text(desc)
-                                        .selectable(true)
-                                        .text_xs()
-                                        .text_color(move || theme().muted_foreground)
-                                })),
-                        )
-                        .child(
-                            view()
-                                .flex_row()
-                                .flex_wrap()
-                                .items_center()
-                                .gap_2()
-                                .child(lib_action_button(store, "Play All", true, move || {
-                                    play_video_list(store, &videos_play, false, false);
-                                }))
-                                .child(lib_action_button(store, "Shuffle", false, move || {
-                                    play_video_list(store, &videos_shuffle, true, false);
-                                }))
-                                .child(lib_action_button(store, "Queue All", false, move || {
-                                    for v in &videos_queue {
-                                        store.enqueue_video(v.clone());
-                                    }
-                                }))
-                                .child(lib_action_button(
-                                    store,
-                                    "Save as Local Playlist",
-                                    false,
-                                    move || store.save_remote_playlist_locally(),
-                                ))
-                                .child(ui_icon_button(
-                                    IconId::Grid,
-                                    "Grid layout",
-                                    ControlSize::Sm,
-                                    move || {
-                                        matches!(
-                                            store.playlist_view_layout.get(),
-                                            BrowseLayout::Grid
-                                        )
-                                    },
-                                    palette_fn,
-                                    move || store.current_icon_mode(),
-                                    move || store.playlist_view_layout.set(BrowseLayout::Grid),
-                                ))
-                                .child(ui_icon_button(
-                                    IconId::ListView,
-                                    "List layout",
-                                    ControlSize::Sm,
-                                    move || {
-                                        matches!(
-                                            store.playlist_view_layout.get(),
-                                            BrowseLayout::List
-                                        )
-                                    },
-                                    palette_fn,
-                                    move || store.current_icon_mode(),
-                                    move || store.playlist_view_layout.set(BrowseLayout::List),
-                                ))
-                                .child(dynamic(move || {
-                                    let zoom = store.grid_zoom_percent();
-                                    (zoom != 100).then(move || {
-                                        ui_button(
-                                            SharedString::from(format!("{zoom}% (Reset)")),
-                                            ButtonVariant::Outline,
-                                            ControlSize::Xs,
-                                            move || store.reset_grid_zoom(),
-                                        )
-                                    })
-                                })),
-                        ),
-                ),
+                lib_row_surface(is_modern)
+                    .gap_3()
+                    .child(
+                        view()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .child(
+                                view()
+                                    .flex_1()
+                                    .gap_1()
+                                    .child(
+                                        view()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                text(title)
+                                                    .role(AccessibilityRole::Header)
+                                                    .text_lg()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(move || theme().card_foreground),
+                                            )
+                                            .child(ui_badge(
+                                                if count == 1 {
+                                                    "1 video".to_owned()
+                                                } else {
+                                                    format!("{count} videos")
+                                                },
+                                                BadgeTone::Primary,
+                                            )),
+                                    )
+                                    .child((!desc.trim().is_empty()).then(|| {
+                                        text(desc)
+                                            .selectable(true)
+                                            .text_xs()
+                                            .text_color(move || theme().muted_foreground)
+                                    })),
+                            )
+                            .child(
+                                view()
+                                    .flex_row()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(lib_action_button(store, "Play All", true, move || {
+                                        play_video_list(store, &videos_play, false, false);
+                                    }))
+                                    .child(lib_action_button(store, "Shuffle", false, move || {
+                                        play_video_list(store, &videos_shuffle, true, false);
+                                    }))
+                                    .child(lib_action_button(
+                                        store,
+                                        "Queue All",
+                                        false,
+                                        move || {
+                                            for v in &videos_queue {
+                                                store.enqueue_video(v.clone());
+                                            }
+                                        },
+                                    ))
+                                    .child(lib_action_button(
+                                        store,
+                                        "Save as Local Playlist",
+                                        false,
+                                        move || store.save_remote_playlist_locally(),
+                                    ))
+                                    .child(lib_action_button(
+                                        store,
+                                        "+ Add to Saved Playlist...",
+                                        false,
+                                        move || {
+                                            if let Some(ref s) = merge_summary {
+                                                let preloaded =
+                                                    (!has_more).then(|| merge_entries.clone());
+                                                store.open_merge_remote_playlist_modal(
+                                                    s.clone(),
+                                                    preloaded,
+                                                );
+                                            }
+                                        },
+                                    ))
+                                    .child(ui_icon_button(
+                                        IconId::Grid,
+                                        "Grid layout",
+                                        ControlSize::Sm,
+                                        move || {
+                                            matches!(
+                                                store.playlist_view_layout.get(),
+                                                BrowseLayout::Grid
+                                            )
+                                        },
+                                        palette_fn,
+                                        move || store.current_icon_mode(),
+                                        move || store.playlist_view_layout.set(BrowseLayout::Grid),
+                                    ))
+                                    .child(ui_icon_button(
+                                        IconId::ListView,
+                                        "List layout",
+                                        ControlSize::Sm,
+                                        move || {
+                                            matches!(
+                                                store.playlist_view_layout.get(),
+                                                BrowseLayout::List
+                                            )
+                                        },
+                                        palette_fn,
+                                        move || store.current_icon_mode(),
+                                        move || store.playlist_view_layout.set(BrowseLayout::List),
+                                    ))
+                                    .child(dynamic(move || {
+                                        let zoom = store.grid_zoom_percent();
+                                        (zoom != 100).then(move || {
+                                            ui_button(
+                                                SharedString::from(format!("{zoom}% (Reset)")),
+                                                ButtonVariant::Outline,
+                                                ControlSize::Xs,
+                                                move || store.reset_grid_zoom(),
+                                            )
+                                        })
+                                    })),
+                            ),
+                    )
+                    .child(render_playlist_duration_bar(store, remote_stats, is_modern)),
             );
 
             if entries.is_empty() {
@@ -1338,6 +1465,12 @@ pub(crate) fn history_view(store: AppStore) -> impl IntoElement {
                             .flex_wrap()
                             .items_center()
                             .gap_2()
+                            .child(ui_button(
+                                "Year in Review",
+                                ButtonVariant::Primary,
+                                ControlSize::Sm,
+                                move || store.open_year_recap(),
+                            ))
                             .child(
                                 ui_input(
                                     store.history_search,
@@ -1943,6 +2076,120 @@ pub(crate) fn downloads_view(store: AppStore, offline_only: bool) -> impl IntoEl
                 col.into_element()
             })),
     )
+}
+
+fn render_playlist_duration_bar(
+    store: AppStore,
+    stats: PlaylistDurationStats,
+    is_modern: bool,
+) -> impl IntoElement {
+    let speeds: [(&str, f32); 5] = [
+        ("1.0x", 1.0),
+        ("1.25x", 1.25),
+        ("1.5x", 1.5),
+        ("1.75x", 1.75),
+        ("2.0x", 2.0),
+    ];
+
+    let total_text = if stats.known_count == 0 {
+        "Total time: N/A".to_owned()
+    } else {
+        format!("Total: {}", format_playlist_total_time(stats.total_secs))
+    };
+    let remaining_text = if stats.known_count == 0 {
+        None
+    } else if stats.remaining_secs == 0 && stats.total_secs > 0 {
+        Some("Completed".to_owned())
+    } else if stats.watched_secs > 0 {
+        Some(format!(
+            "Remaining: {}",
+            format_playlist_total_time(stats.remaining_secs)
+        ))
+    } else {
+        None
+    };
+    let untimed_note = (stats.known_count < stats.total_count && stats.total_count > 0)
+        .then(|| format!("({}/{} timed)", stats.known_count, stats.total_count));
+
+    view()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .px_3()
+        .py_2()
+        .rounded_lg()
+        .when(!is_modern, |v| {
+            v.border_1().border_color(move || theme().border)
+        })
+        .bg(move || theme().background)
+        .child(
+            view()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(ui_badge(total_text, BadgeTone::Primary))
+                .child(remaining_text.map(|r| {
+                    ui_badge(
+                        r,
+                        if stats.remaining_secs == 0 {
+                            BadgeTone::Success
+                        } else {
+                            BadgeTone::Neutral
+                        },
+                    )
+                }))
+                .child(dynamic(move || {
+                    let speed = store.playlist_duration_speed.get();
+                    (stats.known_count > 0 && (speed - 1.0).abs() > 0.01).then(|| {
+                        let base_secs = if stats.watched_secs > 0 {
+                            PlaylistDurationStats::time_at_speed(stats.remaining_secs, speed)
+                        } else {
+                            PlaylistDurationStats::time_at_speed(stats.total_secs, speed)
+                        };
+                        let prefix = if stats.watched_secs > 0 {
+                            "Left"
+                        } else {
+                            "Finish"
+                        };
+                        ui_badge(
+                            format!(
+                                "{prefix} at {speed:.2}x: {}",
+                                format_playlist_total_time(base_secs)
+                            ),
+                            BadgeTone::Success,
+                        )
+                    })
+                }))
+                .child(untimed_note.map(|n| {
+                    text(n)
+                        .text_xs()
+                        .tabular_nums()
+                        .text_color(move || theme().muted_foreground)
+                })),
+        )
+        .child(
+            view()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_1()
+                .child(
+                    text("Speed:")
+                        .text_xs()
+                        .text_color(move || theme().muted_foreground),
+                )
+                .children(speeds.into_iter().map(move |(label, mult)| {
+                    lib_filter_pill(
+                        store,
+                        label,
+                        move || (store.playlist_duration_speed.get() - mult).abs() < 0.01,
+                        move || store.playlist_duration_speed.set(mult),
+                    )
+                })),
+        )
 }
 
 fn lib_row_surface(is_modern: bool) -> View {

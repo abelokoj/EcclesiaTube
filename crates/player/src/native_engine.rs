@@ -3,9 +3,10 @@
 //! and 0ms native screenshots.
 //!
 //! Architecture for maximum smoothness and minimal RAM/CPU:
-//! - Initializes `libmpv` with mandatory `vo=libmpv` and best-effort high-speed options
-//!   (`hwdec=auto-copy`, `sws-scaler=bilinear`, `vd-lavc-threads=0`, `cache-pause-initial=no`,
-//!   `demuxer-readahead-secs=15`, `demuxer-max-bytes=48MiB`, `demuxer-max-back-bytes=12MiB`,
+//! - Initializes `libmpv` with mandatory `vo=libmpv` and best-effort high-speed 4K options
+//!   (`hwdec=auto-copy`, `sws-scaler=bilinear`, `vd-lavc-threads=0`, `vd-lavc-fast=yes`,
+//!   `video-sync=audio`, `autosync=30`, `mc=0.1`, `hr-seek-demuxer-offset=0.25`,
+//!   `demuxer-readahead-secs=45`, `demuxer-max-bytes=256MiB`, `demuxer-max-back-bytes=64MiB`,
 //!   `volume-max=1000`), cleanly tolerating script-less Windows `libmpv-2.dll` builds that omit
 //!   Lua script options (`osc`, `ytdl`) and iterating through all discovered candidates until one
 //!   fully initializes `mpv_initialize` + `mpv_render_context_create("sw")`.
@@ -25,9 +26,10 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use ecclesia_tube_core::{
-    AbLoopRange, AudioEnhancementSettings, AutoplayPolicy, CaptionTrack, PlaybackState,
-    PlayerError, PlayerSettings, ScreenshotFormat, StreamFormatMode, StreamManifest,
-    VideoFilterSettings, VideoTransformSettings,
+    AbLoopRange, AudioEnhancementSettings, AudioEqualizerSettings, AutoplayPolicy, CaptionTrack,
+    HdrToneMappingMode, PlaybackState, PlayerError, PlayerSettings, ScreenshotFormat,
+    StreamFormatMode, StreamManifest, SubtitleStyleSettings, VideoFilterSettings,
+    VideoQualityShaderSettings, VideoTransformSettings,
 };
 use libloading::Library;
 use serde::{Deserialize, Serialize};
@@ -35,8 +37,11 @@ use serde::{Deserialize, Serialize};
 use crate::PlayerCoordinatorError;
 use crate::mpv::{
     MAX_PLAYBACK_RATE, MAX_VOLUME_BOOST, MIN_PLAYBACK_RATE, MIN_VOLUME_BOOST, MPV_API_VERSION_MIN,
-    build_mpv_audio_filter_chain_full, build_mpv_video_filter_chain, check_mpv_rc,
-    discover_libmpv_candidates, map_filter_multiplier_to_mpv, map_hue_deg_to_mpv, to_cstring,
+    MpvTrackEntry, build_mpv_audio_filter_chain_with_eq, build_mpv_video_filter_chain_with_shaders,
+    check_mpv_rc, discover_libmpv_candidates, find_matching_sub_track_id,
+    find_newly_added_sub_track_id, format_glsl_shaders_list, format_mpv_argb_hex,
+    map_filter_multiplier_to_mpv, map_hue_deg_to_mpv, normalize_mpv_hex_color, to_cstring,
+    validate_subtitle_extension,
 };
 use crate::stream_proxy::StreamProxy;
 use crate::telemetry::select_media_streams_with_prefs;
@@ -779,20 +784,24 @@ impl MpvRenderSession {
             ("hwdec-codecs", "all"),
             ("sws-scaler", "bilinear"),
             ("vd-lavc-threads", "0"),
+            ("vd-lavc-fast", "yes"),
             ("vd-lavc-framedrop", "nonref"),
             ("framedrop", "vo"),
             ("video-sync", "audio"),
+            ("autosync", "30"),
+            ("mc", "0.1"),
             ("initial-audio-sync", "yes"),
             ("hr-seek", "yes"),
             ("hr-seek-framedrop", "yes"),
+            ("hr-seek-demuxer-offset", "0.25"),
             ("demuxer-seekable-cache", "yes"),
             ("cache", "yes"),
             ("cache-secs", "120"),
             ("cache-pause-initial", "yes"),
             ("cache-pause-wait", "0.35"),
-            ("demuxer-readahead-secs", "30"),
-            ("demuxer-max-bytes", "160MiB"),
-            ("demuxer-max-back-bytes", "48MiB"),
+            ("demuxer-readahead-secs", "45"),
+            ("demuxer-max-bytes", "256MiB"),
+            ("demuxer-max-back-bytes", "64MiB"),
             ("audio-stream-silence", "yes"),
             (
                 "demuxer-lavf-o",
@@ -1055,6 +1064,37 @@ impl MpvRenderSession {
         (rc >= 0).then_some(out != 0)
     }
 
+    fn query_tracks(&self) -> Vec<MpvTrackEntry> {
+        if let Some(json) = self.get_property_string("track-list")
+            && let Ok(entries) = serde_json::from_str::<Vec<MpvTrackEntry>>(&json)
+        {
+            return entries;
+        }
+        let count = self.get_property_i64("track-list/count").unwrap_or(0);
+        let mut out = Vec::new();
+        for idx in 0..count.clamp(0, 128) {
+            let Some(track_type) = self.get_property_string(&format!("track-list/{idx}/type"))
+            else {
+                continue;
+            };
+            let id = self
+                .get_property_i64(&format!("track-list/{idx}/id"))
+                .unwrap_or(0);
+            let lang = self.get_property_string(&format!("track-list/{idx}/lang"));
+            let title = self.get_property_string(&format!("track-list/{idx}/title"));
+            let external_filename =
+                self.get_property_string(&format!("track-list/{idx}/external-filename"));
+            out.push(MpvTrackEntry {
+                id,
+                track_type,
+                lang,
+                title,
+                external_filename,
+            });
+        }
+        out
+    }
+
     fn run_command(&self, args: &[&str]) -> Result<(), PlayerError> {
         run_mpv_command(&self.core, args)
     }
@@ -1292,13 +1332,17 @@ struct MpvEngineInner {
     loudness_norm: bool,
     skip_silence: bool,
     audio_delay_ms: i32,
+    subtitle_delay_ms: i32,
+    subtitle_style: SubtitleStyleSettings,
     caption_font_scale_pct: u16,
-    caption_bg_opacity: f32,
+    secondary_caption_language: Option<String>,
     hdr_to_sdr: bool,
     audio_device: Option<String>,
     audio_enhancement: AudioEnhancementSettings,
+    equalizer: AudioEqualizerSettings,
     video_filters: VideoFilterSettings,
     video_transform: VideoTransformSettings,
+    video_shaders: VideoQualityShaderSettings,
     current_captions: Vec<CaptionTrack>,
     pending_captions_attach: bool,
 }
@@ -1372,13 +1416,17 @@ impl MpvRenderEngine {
                 loudness_norm: false,
                 skip_silence: false,
                 audio_delay_ms: 0,
+                subtitle_delay_ms: 0,
+                subtitle_style: SubtitleStyleSettings::default(),
                 caption_font_scale_pct: 100,
-                caption_bg_opacity: 0.75,
+                secondary_caption_language: None,
                 hdr_to_sdr: false,
                 audio_device: None,
                 audio_enhancement: AudioEnhancementSettings::default(),
+                equalizer: AudioEqualizerSettings::default(),
                 video_filters: VideoFilterSettings::default(),
                 video_transform: VideoTransformSettings::default(),
+                video_shaders: VideoQualityShaderSettings::default(),
                 current_captions: Vec::new(),
                 pending_captions_attach: false,
             }),
@@ -1412,13 +1460,17 @@ impl MpvRenderEngine {
                 loudness_norm: false,
                 skip_silence: false,
                 audio_delay_ms: 0,
+                subtitle_delay_ms: 0,
+                subtitle_style: SubtitleStyleSettings::default(),
                 caption_font_scale_pct: 100,
-                caption_bg_opacity: 0.75,
+                secondary_caption_language: None,
                 hdr_to_sdr: false,
                 audio_device: None,
                 audio_enhancement: AudioEnhancementSettings::default(),
+                equalizer: AudioEqualizerSettings::default(),
                 video_filters: VideoFilterSettings::default(),
                 video_transform: VideoTransformSettings::default(),
+                video_shaders: VideoQualityShaderSettings::default(),
                 current_captions: Vec::new(),
                 pending_captions_attach: false,
             }),
@@ -1509,6 +1561,7 @@ impl MpvRenderEngine {
 
         match opened {
             Ok(session) => {
+                apply_persisted_prefs_to_session(&session, &guard);
                 guard.session = Some(session);
                 guard.init_error = None;
                 guard.initialized = true;
@@ -1598,6 +1651,7 @@ impl MpvRenderEngine {
         match opened {
             Ok(session) => {
                 let resolved = session.core.lib.resolved_path.clone();
+                apply_persisted_prefs_to_session(&session, &guard);
                 guard.session = Some(session);
                 guard.init_error = None;
                 drop(guard);
@@ -1858,8 +1912,6 @@ impl MpvRenderEngine {
         let mut guard = self.lock_inner()?;
         let skip_silence = guard.skip_silence;
         let audio_delay_ms = guard.audio_delay_ms;
-        let cap_scale = guard.caption_font_scale_pct;
-        let cap_opacity = guard.caption_bg_opacity;
         let hdr_to_sdr = guard.hdr_to_sdr;
         let audio_device = guard.audio_device.clone();
         let sess = require_session(&guard)?;
@@ -1897,8 +1949,11 @@ impl MpvRenderEngine {
 
         let base_vol = clamp_finite(settings.default_volume, 0.0, 1.0, 1.0);
         let audio_enh = settings.enhancements.audio;
+        let equalizer = settings.enhancements.equalizer;
+        let shaders = settings.enhancements.shaders.clone();
         let loudness = settings.loudness_normalization;
-        let af = build_mpv_audio_filter_chain_full(&audio_enh, loudness, skip_silence);
+        let af =
+            build_mpv_audio_filter_chain_with_eq(audio_enh, &equalizer, loudness, skip_silence);
         let _ = sess.set_property_string("af", &af);
         let boost = if audio_enh.boost_enabled {
             clamp_finite(
@@ -1913,20 +1968,39 @@ impl MpvRenderEngine {
         let eff_vol = (base_vol * boost).clamp(0.0, MAX_VOLUME_BOOST);
         let _ = sess.set_property_f64("volume", f64::from(eff_vol) * 100.0);
 
-        let _ = apply_filters_and_transform(
+        let subtitle_style = settings.subtitle_style.clone();
+        let cap_scale = settings.caption_font_scale_percent.clamp(50, 300);
+        let sub_delay_ms = settings.subtitle_delay_ms.clamp(-10_000, 10_000);
+        let secondary_lang = settings
+            .secondary_caption_language
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+
+        let _ = apply_filters_transform_and_shaders(
             sess,
             &settings.enhancements.filters,
             &settings.enhancements.transform,
+            &shaders,
         );
         apply_audio_and_caption_prefs(
             sess,
-            audio_delay_ms,
-            cap_scale,
-            cap_opacity,
-            hdr_to_sdr,
-            audio_device.as_deref(),
+            &RuntimeAudioCaptionPrefs {
+                audio_delay_ms,
+                subtitle_style: &subtitle_style,
+                caption_font_scale_pct: cap_scale,
+                subtitle_delay_ms: sub_delay_ms,
+                hdr_to_sdr,
+                shaders: &shaders,
+                audio_device: audio_device.as_deref(),
+            },
         );
         let _ = sess.set_property_flag("sub-visibility", settings.captions_by_default);
+        if secondary_lang.is_none() {
+            let _ = sess.set_property_flag("secondary-sub-visibility", false);
+            let _ = sess.set_property_string("secondary-sid", "no");
+        }
         let _ = sess.run_command(&["change-list", "audio-files", "clr", ""]);
         let _ = sess.run_command(&["change-list", "sub-files", "clr", ""]);
 
@@ -1936,8 +2010,14 @@ impl MpvRenderEngine {
         guard.base_volume = base_vol;
         guard.loudness_norm = loudness;
         guard.audio_enhancement = audio_enh;
+        guard.equalizer = equalizer;
         guard.video_filters = settings.enhancements.filters.clone();
         guard.video_transform = settings.enhancements.transform;
+        guard.video_shaders = shaders;
+        guard.subtitle_style = subtitle_style;
+        guard.caption_font_scale_pct = cap_scale;
+        guard.subtitle_delay_ms = sub_delay_ms;
+        guard.secondary_caption_language = secondary_lang;
         guard.pending_captions_attach = !sidecar_captions.is_empty();
         guard.current_captions = sidecar_captions;
         guard.telemetry = NativePlaybackTelemetry {
@@ -2095,8 +2175,6 @@ impl MpvRenderEngine {
         let mut guard = self.lock_inner()?;
         let skip_silence = guard.skip_silence;
         let audio_delay_ms = guard.audio_delay_ms;
-        let cap_scale = guard.caption_font_scale_pct;
-        let cap_opacity = guard.caption_bg_opacity;
         let hdr_to_sdr = guard.hdr_to_sdr;
         let audio_device = guard.audio_device.clone();
         let sess = require_session(&guard)?;
@@ -2138,8 +2216,11 @@ impl MpvRenderEngine {
 
         let base_vol = clamp_finite(settings.default_volume, 0.0, 1.0, 1.0);
         let audio_enh = settings.enhancements.audio;
+        let equalizer = settings.enhancements.equalizer;
+        let shaders = settings.enhancements.shaders.clone();
         let loudness = settings.loudness_normalization;
-        let af = build_mpv_audio_filter_chain_full(&audio_enh, loudness, skip_silence);
+        let af =
+            build_mpv_audio_filter_chain_with_eq(audio_enh, &equalizer, loudness, skip_silence);
         let _ = sess.set_property_string("af", &af);
         let boost = if audio_enh.boost_enabled {
             clamp_finite(
@@ -2154,20 +2235,39 @@ impl MpvRenderEngine {
         let eff_vol = (base_vol * boost).clamp(0.0, MAX_VOLUME_BOOST);
         let _ = sess.set_property_f64("volume", f64::from(eff_vol) * 100.0);
 
-        let _ = apply_filters_and_transform(
+        let subtitle_style = settings.subtitle_style.clone();
+        let cap_scale = settings.caption_font_scale_percent.clamp(50, 300);
+        let sub_delay_ms = settings.subtitle_delay_ms.clamp(-10_000, 10_000);
+        let secondary_lang = settings
+            .secondary_caption_language
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+
+        let _ = apply_filters_transform_and_shaders(
             sess,
             &settings.enhancements.filters,
             &settings.enhancements.transform,
+            &shaders,
         );
         apply_audio_and_caption_prefs(
             sess,
-            audio_delay_ms,
-            cap_scale,
-            cap_opacity,
-            hdr_to_sdr,
-            audio_device.as_deref(),
+            &RuntimeAudioCaptionPrefs {
+                audio_delay_ms,
+                subtitle_style: &subtitle_style,
+                caption_font_scale_pct: cap_scale,
+                subtitle_delay_ms: sub_delay_ms,
+                hdr_to_sdr,
+                shaders: &shaders,
+                audio_device: audio_device.as_deref(),
+            },
         );
         let _ = sess.set_property_flag("sub-visibility", settings.captions_by_default);
+        if secondary_lang.is_none() {
+            let _ = sess.set_property_flag("secondary-sub-visibility", false);
+            let _ = sess.set_property_string("secondary-sid", "no");
+        }
 
         if let Some(ref audio_url) = effective_audio {
             sess.run_command(&["change-list", "audio-files", "set", audio_url])?;
@@ -2182,8 +2282,14 @@ impl MpvRenderEngine {
         guard.base_volume = base_vol;
         guard.loudness_norm = loudness;
         guard.audio_enhancement = audio_enh;
+        guard.equalizer = equalizer;
         guard.video_filters = settings.enhancements.filters.clone();
         guard.video_transform = settings.enhancements.transform;
+        guard.video_shaders = shaders;
+        guard.subtitle_style = subtitle_style;
+        guard.caption_font_scale_pct = cap_scale;
+        guard.subtitle_delay_ms = sub_delay_ms;
+        guard.secondary_caption_language = secondary_lang;
         guard.current_captions = manifest.captions.clone();
         guard.pending_captions_attach = !manifest.captions.is_empty();
         guard.telemetry = NativePlaybackTelemetry {
@@ -2447,7 +2553,8 @@ impl MpvRenderEngine {
         let mut guard = self.lock_inner()?;
         let loudness = guard.loudness_norm;
         let skip_silence = guard.skip_silence;
-        let af = build_mpv_audio_filter_chain_full(&audio, loudness, skip_silence);
+        let equalizer = guard.equalizer;
+        let af = build_mpv_audio_filter_chain_with_eq(audio, &equalizer, loudness, skip_silence);
         let eff = (base * clamped_boost).clamp(0.0, MAX_VOLUME_BOOST);
         let sess = require_session(&guard)?;
         let _ = sess.set_property_string("af", &af);
@@ -2459,7 +2566,8 @@ impl MpvRenderEngine {
         Ok(())
     }
 
-    /// Applies an [`AudioEnhancementSettings`] snapshot while keeping current base volume intact.
+    /// Applies an [`AudioEnhancementSettings`] snapshot while keeping current base volume,
+    /// equalizer, loudness normalization, and silence skipping intact.
     ///
     /// # Errors
     /// Returns [`PlayerError`] if `libmpv` is unavailable or rejects the audio update.
@@ -2470,7 +2578,8 @@ impl MpvRenderEngine {
         let mut guard = self.lock_inner()?;
         let loudness = guard.loudness_norm;
         let skip_silence = guard.skip_silence;
-        let af = build_mpv_audio_filter_chain_full(audio, loudness, skip_silence);
+        let equalizer = guard.equalizer;
+        let af = build_mpv_audio_filter_chain_with_eq(*audio, &equalizer, loudness, skip_silence);
         let boost = if audio.boost_enabled {
             clamp_finite(audio.volume_boost, MIN_VOLUME_BOOST, MAX_VOLUME_BOOST, 1.0)
         } else {
@@ -2485,14 +2594,38 @@ impl MpvRenderEngine {
         Ok(())
     }
 
+    /// Applies 10-band parametric equalizer and stereo-to-mono downmix settings while preserving
+    /// active bass boost, loudness normalization, silence skipping, and limiter filters.
+    ///
+    /// # Errors
+    /// Returns [`PlayerError`] if the active `libmpv` session rejects the filter update.
+    pub fn set_audio_equalizer(
+        &self,
+        equalizer: &AudioEqualizerSettings,
+    ) -> Result<(), PlayerError> {
+        let mut guard = self.lock_inner()?;
+        guard.equalizer = *equalizer;
+        let af = build_mpv_audio_filter_chain_with_eq(
+            guard.audio_enhancement,
+            equalizer,
+            guard.loudness_norm,
+            guard.skip_silence,
+        );
+        if let Some(sess) = guard.session.as_ref() {
+            sess.set_property_string("af", &af)?;
+        }
+        Ok(())
+    }
+
     /// Enables or disables dynamic audio loudness normalization (`dynaudnorm`).
     ///
     /// # Errors
     /// Returns [`PlayerError`] if `libmpv` is unavailable or rejects the filter update.
     pub fn set_loudness_normalization(&self, enabled: bool) -> Result<(), PlayerError> {
         let mut guard = self.lock_inner()?;
-        let af = build_mpv_audio_filter_chain_full(
-            &guard.audio_enhancement,
+        let af = build_mpv_audio_filter_chain_with_eq(
+            guard.audio_enhancement,
+            &guard.equalizer,
             enabled,
             guard.skip_silence,
         );
@@ -2519,15 +2652,17 @@ impl MpvRenderEngine {
     }
 
     /// Enables or disables automatic silence skipping (`lavfi=[silenceremove=...]`) while
-    /// preserving any active bass boost, loudness normalization, and limiter filters.
+    /// preserving any active bass boost, equalizer, mono downmix, loudness normalization, and
+    /// limiter filters.
     ///
     /// # Errors
     /// Returns [`PlayerError`] if the active `libmpv` session rejects the filter update.
     pub fn set_skip_silence(&self, enabled: bool) -> Result<(), PlayerError> {
         let mut guard = self.lock_inner()?;
         guard.skip_silence = enabled;
-        let af = build_mpv_audio_filter_chain_full(
-            &guard.audio_enhancement,
+        let af = build_mpv_audio_filter_chain_with_eq(
+            guard.audio_enhancement,
+            &guard.equalizer,
             guard.loudness_norm,
             enabled,
         );
@@ -2551,11 +2686,99 @@ impl MpvRenderEngine {
         let clamped_alpha = clamp_finite(bg_opacity, 0.0, 1.0, 0.75);
         let mut guard = self.lock_inner()?;
         guard.caption_font_scale_pct = clamped_scale;
-        guard.caption_bg_opacity = clamped_alpha;
+        guard.subtitle_style.background_opacity = (clamped_alpha * 100.0).round() as u8;
         if let Some(sess) = guard.session.as_ref() {
             let _ = sess.set_property_f64("sub-scale", f64::from(clamped_scale) / 100.0);
             let _ = sess
                 .set_property_string("sub-back-color", &format!("0.0/0.0/0.0/{clamped_alpha:.3}"));
+        }
+        drop(guard);
+        self.signal.signal_force_rerender();
+        Ok(())
+    }
+
+    /// Updates full Subtitle Studio styling (`sub-font`, `sub-color`, `sub-border-size`,
+    /// `sub-pos`, `sub-scale`, and `sub-back-color`), immediately repainting paused frames.
+    ///
+    /// # Errors
+    /// Returns [`PlayerError`] if the engine state lock is poisoned.
+    pub fn set_caption_style_full(
+        &self,
+        font_family: Option<&str>,
+        color_hex: &str,
+        border_size: f32,
+        pos_percent: u8,
+        scale_percent: u16,
+        background_opacity: u8,
+    ) -> Result<(), PlayerError> {
+        let norm_font = font_family
+            .map(str::trim)
+            .filter(|f| !f.is_empty())
+            .map(ToOwned::to_owned);
+        let norm_color = normalize_mpv_hex_color(color_hex, "#FFFFFF");
+        let clamped_border = clamp_finite(border_size, 0.0, 6.0, 2.5);
+        let clamped_pos = pos_percent.min(100);
+        let clamped_scale = scale_percent.clamp(50, 300);
+        let clamped_bg_pct = background_opacity.min(100);
+        let clamped_alpha = f32::from(clamped_bg_pct) / 100.0;
+
+        let mut guard = self.lock_inner()?;
+        guard.subtitle_style.font_family = norm_font.clone();
+        guard.subtitle_style.text_color_hex = norm_color.clone();
+        guard.subtitle_style.border_size = clamped_border;
+        guard.subtitle_style.vertical_pos_percent = clamped_pos;
+        guard.subtitle_style.background_opacity = clamped_bg_pct;
+        guard.caption_font_scale_pct = clamped_scale;
+
+        if let Some(sess) = guard.session.as_ref() {
+            let font_val = norm_font.as_deref().unwrap_or("sans-serif");
+            let _ = sess.set_property_string("sub-font", font_val);
+            let _ = sess.set_property_string("sub-color", &norm_color);
+            let _ = sess.set_property_f64("sub-border-size", f64::from(clamped_border));
+            let _ = sess.set_property_i64("sub-pos", i64::from(clamped_pos));
+            let _ = sess.set_property_f64("sub-scale", f64::from(clamped_scale) / 100.0);
+            let _ = sess
+                .set_property_string("sub-back-color", &format!("0.0/0.0/0.0/{clamped_alpha:.3}"));
+        }
+        drop(guard);
+        self.signal.signal_force_rerender();
+        Ok(())
+    }
+
+    /// Persists and applies the complete [`SubtitleStyleSettings`] Subtitle Studio configuration
+    /// plus `scale_percent` (`50..=300`) live to `libmpv` best-effort, immediately repainting
+    /// paused frames.
+    ///
+    /// # Errors
+    /// Returns [`PlayerError`] if the engine state lock is poisoned.
+    pub fn set_subtitle_style(
+        &self,
+        style: &SubtitleStyleSettings,
+        scale_percent: u16,
+    ) -> Result<(), PlayerError> {
+        let clamped_scale = scale_percent.clamp(50, 300);
+        let mut guard = self.lock_inner()?;
+        guard.subtitle_style = style.clone();
+        guard.caption_font_scale_pct = clamped_scale;
+        if let Some(sess) = guard.session.as_ref() {
+            apply_subtitle_style(sess, style, clamped_scale);
+        }
+        drop(guard);
+        self.signal.signal_force_rerender();
+        Ok(())
+    }
+
+    /// Sets live subtitle timing synchronization offset in milliseconds (`-10000..=10000` ms) via
+    /// `sub-delay`, immediately repainting paused frames.
+    ///
+    /// # Errors
+    /// Returns [`PlayerError`] if the active `libmpv` session rejects the property update.
+    pub fn set_subtitle_delay_ms(&self, delay_ms: i32) -> Result<(), PlayerError> {
+        let clamped = delay_ms.clamp(-10_000, 10_000);
+        let mut guard = self.lock_inner()?;
+        guard.subtitle_delay_ms = clamped;
+        if let Some(sess) = guard.session.as_ref() {
+            sess.set_property_f64("sub-delay", f64::from(clamped) / 1000.0)?;
         }
         drop(guard);
         self.signal.signal_force_rerender();
@@ -2570,9 +2793,14 @@ impl MpvRenderEngine {
     pub fn set_hdr_to_sdr(&self, enabled: bool) -> Result<(), PlayerError> {
         let mut guard = self.lock_inner()?;
         guard.hdr_to_sdr = enabled;
+        let shader_tm = guard.video_shaders.hdr_tone_mapping;
         if let Some(sess) = guard.session.as_ref() {
-            let _ =
-                sess.set_property_string("tone-mapping", if enabled { "bt.2390" } else { "auto" });
+            let tm_val = if enabled && shader_tm == HdrToneMappingMode::Auto {
+                "bt.2390"
+            } else {
+                shader_tm.mpv_value()
+            };
+            let _ = sess.set_property_string("tone-mapping", tm_val);
             let _ = sess.set_property_string("target-trc", if enabled { "srgb" } else { "auto" });
         }
         drop(guard);
@@ -2719,16 +2947,17 @@ impl MpvRenderEngine {
         }
     }
 
-    /// Applies real-time color and tone filters to the running `libmpv` pipeline, immediately
-    /// refreshing paused frames on the background render worker.
+    /// Applies real-time color and tone filters to the running `libmpv` pipeline, preserving
+    /// active transforms and video quality shaders and immediately refreshing paused frames.
     ///
     /// # Errors
     /// Returns [`PlayerError`] if `libmpv` is unavailable or rejects the filter update.
     pub fn set_filters(&self, filters: &VideoFilterSettings) -> Result<(), PlayerError> {
         let mut guard = self.lock_inner()?;
         let transform = guard.video_transform;
+        let shaders = guard.video_shaders.clone();
         let sess = require_session(&guard)?;
-        apply_filters_and_transform(sess, filters, &transform)?;
+        apply_filters_transform_and_shaders(sess, filters, &transform, &shaders)?;
         guard.video_filters = filters.clone();
         drop(guard);
         self.signal.signal_force_rerender();
@@ -2736,16 +2965,42 @@ impl MpvRenderEngine {
     }
 
     /// Applies horizontal flip (`vf=hflip`) and 90-degree clockwise rotation (`video-rotate`),
-    /// immediately refreshing paused frames on the background render worker.
+    /// preserving active color filters and video quality shaders and immediately refreshing paused
+    /// frames.
     ///
     /// # Errors
     /// Returns [`PlayerError`] if `libmpv` is unavailable or rejects the transform update.
     pub fn set_transform(&self, transform: &VideoTransformSettings) -> Result<(), PlayerError> {
         let mut guard = self.lock_inner()?;
         let filters = guard.video_filters.clone();
+        let shaders = guard.video_shaders.clone();
         let sess = require_session(&guard)?;
-        apply_filters_and_transform(sess, &filters, transform)?;
+        apply_filters_transform_and_shaders(sess, &filters, transform, &shaders)?;
         guard.video_transform = *transform;
+        drop(guard);
+        self.signal.signal_force_rerender();
+        Ok(())
+    }
+
+    /// Applies HDR tone-mapping, debanding, ICC auto-profile, optional GLSL shaders, and
+    /// upscaling/sharpening filters without clobbering existing color filters or transforms.
+    ///
+    /// # Errors
+    /// Returns [`PlayerError`] if the active `libmpv` session rejects the combined `vf` filter
+    /// chain.
+    pub fn set_video_quality_shaders(
+        &self,
+        shaders: &VideoQualityShaderSettings,
+    ) -> Result<(), PlayerError> {
+        let mut guard = self.lock_inner()?;
+        guard.video_shaders = shaders.clone();
+        let filters = guard.video_filters.clone();
+        let transform = guard.video_transform;
+        if let Some(sess) = guard.session.as_ref() {
+            apply_video_shader_props_exact(sess, shaders);
+            let vf = build_mpv_video_filter_chain_with_shaders(&filters, transform, shaders);
+            sess.set_property_string("vf", &vf)?;
+        }
         drop(guard);
         self.signal.signal_force_rerender();
         Ok(())
@@ -2784,6 +3039,41 @@ impl MpvRenderEngine {
         sess.set_property_string("sid", "auto")
     }
 
+    /// Selects or disables the simultaneous secondary subtitle track (`secondary-sid`) by BCP-47
+    /// language code (`None` or empty clears `secondary-sid`).
+    ///
+    /// # Errors
+    /// Returns [`PlayerError`] if `libmpv` is unavailable or rejects the property update.
+    pub fn select_secondary_caption(&self, language_code: Option<&str>) -> Result<(), PlayerError> {
+        let normalized = language_code
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .map(ToOwned::to_owned);
+        let mut guard = self.lock_inner()?;
+        guard.secondary_caption_language = normalized.clone();
+        let captions = guard.current_captions.clone();
+        let sess = require_session(&guard)?;
+
+        let result = match normalized.as_deref() {
+            None => {
+                let _ = sess.set_property_flag("secondary-sub-visibility", false);
+                sess.set_property_string("secondary-sid", "no")
+            }
+            Some(code) => {
+                let _ = sess.set_property_flag("secondary-sub-visibility", true);
+                let tracks = sess.query_tracks();
+                if let Some(sid) = find_matching_sub_track_id(&tracks, &captions, code) {
+                    sess.set_property_string("secondary-sid", &sid)
+                } else {
+                    sess.set_property_string("secondary-sid", "auto")
+                }
+            }
+        };
+        drop(guard);
+        self.signal.signal_force_rerender();
+        result
+    }
+
     /// Loads and selects an external subtitle URL or filesystem path.
     ///
     /// # Errors
@@ -2796,6 +3086,153 @@ impl MpvRenderEngine {
             Some(label) => sess.run_command(&["sub-add", url, "select", label]),
             None => sess.run_command(&["sub-add", url, "select"]),
         }
+    }
+
+    /// Loads a subtitle URL via `sub-add <url> auto <title>` and selects the newly added track as
+    /// `secondary-sid`, enabling `secondary-sub-visibility=yes`.
+    ///
+    /// # Errors
+    /// Returns [`PlayerError::InvalidParameter`] if `url` is empty, or [`PlayerError`] if `libmpv`
+    /// is unavailable or rejects the command.
+    pub fn load_secondary_subtitle_url(
+        &self,
+        url: &str,
+        title: Option<&str>,
+    ) -> Result<(), PlayerError> {
+        let trimmed_url = url.trim();
+        if trimmed_url.is_empty() {
+            return Err(PlayerError::InvalidParameter(
+                "secondary subtitle URL must not be empty".to_owned(),
+            ));
+        }
+        let guard = self.lock_inner()?;
+        let sess = require_session(&guard)?;
+        let before_ids: Vec<i64> = sess
+            .query_tracks()
+            .into_iter()
+            .filter(|t| t.track_type == "sub")
+            .map(|t| t.id)
+            .collect();
+        match title.map(str::trim).filter(|t| !t.is_empty()) {
+            Some(label) => sess.run_command(&["sub-add", trimmed_url, "auto", label])?,
+            None => sess.run_command(&["sub-add", trimmed_url, "auto"])?,
+        }
+        let after_tracks = sess.query_tracks();
+        let _ = sess.set_property_flag("secondary-sub-visibility", true);
+        let result = if let Some(new_id) =
+            find_newly_added_sub_track_id(&before_ids, &after_tracks, trimmed_url)
+        {
+            sess.set_property_string("secondary-sid", &new_id.to_string())
+        } else {
+            sess.set_property_string("secondary-sid", "auto")
+        };
+        drop(guard);
+        self.signal.signal_force_rerender();
+        result
+    }
+
+    /// Validates and loads a local subtitle file on disk as either the primary (`sid`) or
+    /// secondary (`secondary-sid`) subtitle track.
+    ///
+    /// # Errors
+    /// Returns [`PlayerError::InvalidParameter`] if `path` is missing, unsupported, or non-UTF-8,
+    /// or [`PlayerError`] if `libmpv` is unavailable or rejects the command.
+    pub fn add_external_subtitle_file(
+        &self,
+        path: &Path,
+        as_secondary: bool,
+    ) -> Result<(), PlayerError> {
+        if !path.is_file() {
+            return Err(PlayerError::InvalidParameter(format!(
+                "subtitle file not found: {}",
+                path.display()
+            )));
+        }
+        validate_subtitle_extension(path)?;
+        let Some(path_str) = path.to_str() else {
+            return Err(PlayerError::InvalidParameter(
+                "subtitle path must be valid UTF-8".to_owned(),
+            ));
+        };
+
+        let guard = self.lock_inner()?;
+        let sess = require_session(&guard)?;
+        let result = if !as_secondary {
+            let _ = sess.set_property_flag("sub-visibility", true);
+            sess.run_command(&["sub-add", path_str, "select"])
+        } else {
+            let before_ids: Vec<i64> = sess
+                .query_tracks()
+                .into_iter()
+                .filter(|t| t.track_type == "sub")
+                .map(|t| t.id)
+                .collect();
+            match path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(label) => sess.run_command(&["sub-add", path_str, "auto", label])?,
+                None => sess.run_command(&["sub-add", path_str, "auto"])?,
+            }
+            let after_tracks = sess.query_tracks();
+            let _ = sess.set_property_flag("secondary-sub-visibility", true);
+            if let Some(new_id) =
+                find_newly_added_sub_track_id(&before_ids, &after_tracks, path_str)
+            {
+                sess.set_property_string("secondary-sid", &new_id.to_string())
+            } else {
+                sess.set_property_string("secondary-sid", "auto")
+            }
+        };
+        drop(guard);
+        self.signal.signal_force_rerender();
+        result
+    }
+
+    /// Advances playback forward by exactly one decoded video frame (`frame-step`) and wakes the
+    /// render worker to present the stepped frame immediately.
+    ///
+    /// # Errors
+    /// Returns [`PlayerError`] if `libmpv` is unavailable or rejects the command.
+    pub fn frame_step(&self) -> Result<(), PlayerError> {
+        self.signal.clear_pending_seek();
+        let mut guard = self.lock_inner()?;
+        let sess = require_session(&guard)?;
+        sess.run_command(&["frame-step"])?;
+        guard.telemetry.state = PlaybackState::Paused;
+        if let Some(pos) = sess.get_property_f64("time-pos")
+            && pos.is_finite()
+            && pos >= 0.0
+        {
+            guard.telemetry.position_secs = pos;
+        }
+        drop(guard);
+        self.signal.signal_force_rerender();
+        Ok(())
+    }
+
+    /// Steps playback backward by exactly one decoded video frame (`frame-back-step`) and wakes
+    /// the render worker to present the stepped frame immediately.
+    ///
+    /// # Errors
+    /// Returns [`PlayerError`] if `libmpv` is unavailable or rejects the command.
+    pub fn frame_back_step(&self) -> Result<(), PlayerError> {
+        self.signal.clear_pending_seek();
+        let mut guard = self.lock_inner()?;
+        let sess = require_session(&guard)?;
+        sess.run_command(&["frame-back-step"])?;
+        guard.telemetry.state = PlaybackState::Paused;
+        if let Some(pos) = sess.get_property_f64("time-pos")
+            && pos.is_finite()
+            && pos >= 0.0
+        {
+            guard.telemetry.position_secs = pos;
+        }
+        drop(guard);
+        self.signal.signal_force_rerender();
+        Ok(())
     }
 
     /// Selects an audio track identifier (`"auto"`, `"no"`, or numeric track id).
@@ -2821,6 +3258,7 @@ impl MpvRenderEngine {
             telemetry,
             current_captions,
             pending_captions_attach,
+            secondary_caption_language,
             ..
         } = &mut *guard;
 
@@ -2852,7 +3290,27 @@ impl MpvRenderEngine {
                     if *pending_captions_attach {
                         *pending_captions_attach = false;
                         for cap in current_captions.iter() {
-                            let _ = sess.run_command(&["sub-add", &cap.url, "auto", &cap.label]);
+                            if cap.language_code.trim().is_empty() {
+                                let _ =
+                                    sess.run_command(&["sub-add", &cap.url, "auto", &cap.label]);
+                            } else {
+                                let _ = sess.run_command(&[
+                                    "sub-add",
+                                    &cap.url,
+                                    "auto",
+                                    &cap.label,
+                                    &cap.language_code,
+                                ]);
+                            }
+                        }
+                    }
+                    if let Some(sec_lang) = secondary_caption_language.as_deref() {
+                        let tracks = sess.query_tracks();
+                        if let Some(sid) =
+                            find_matching_sub_track_id(&tracks, current_captions, sec_lang)
+                        {
+                            let _ = sess.set_property_flag("secondary-sub-visibility", true);
+                            let _ = sess.set_property_string("secondary-sid", &sid);
                         }
                     }
                 }
@@ -3011,31 +3469,160 @@ struct MpvAudioDeviceEntry {
     description: String,
 }
 
-fn apply_audio_and_caption_prefs(
-    sess: &MpvRenderSession,
+struct RuntimeAudioCaptionPrefs<'a> {
     audio_delay_ms: i32,
+    subtitle_style: &'a SubtitleStyleSettings,
     caption_font_scale_pct: u16,
-    caption_bg_opacity: f32,
+    subtitle_delay_ms: i32,
     hdr_to_sdr: bool,
-    audio_device: Option<&str>,
+    shaders: &'a VideoQualityShaderSettings,
+    audio_device: Option<&'a str>,
+}
+
+fn apply_subtitle_style(
+    sess: &MpvRenderSession,
+    style: &SubtitleStyleSettings,
+    scale_percent: u16,
 ) {
-    let _ = sess.set_property_f64("audio-delay", f64::from(audio_delay_ms) / 1000.0);
-    let _ = sess.set_property_f64("sub-scale", f64::from(caption_font_scale_pct) / 100.0);
+    let font = style
+        .font_family
+        .as_deref()
+        .map(str::trim)
+        .filter(|f| !f.is_empty())
+        .unwrap_or("");
+    let font_size = style.font_size.clamp(16, 96);
+    let scale = scale_percent.clamp(50, 300);
+    let text_color = format_mpv_argb_hex(&style.text_color_hex, style.text_opacity);
+    let border_size = clamp_finite(style.border_size, 0.0, 8.0, 2.4);
+    let border_color = format_mpv_argb_hex(&style.border_color_hex, style.border_opacity);
+    let shadow_offset = clamp_finite(style.shadow_offset, 0.0, 8.0, 1.8);
+    let shadow_color = format_mpv_argb_hex(&style.shadow_color_hex, style.shadow_opacity);
+    let blur = clamp_finite(style.blur, 0.0, 10.0, 0.3);
+    let back_color = format_mpv_argb_hex(&style.background_color_hex, style.background_opacity);
+    let spacing = clamp_finite(style.letter_spacing, -2.0, 10.0, 0.0);
+    let pos = style.vertical_pos_percent.min(100);
+    let sec_pos = style.secondary_pos_percent.min(100);
+    let sec_delay = style.secondary_delay_ms.clamp(-10_000, 10_000);
+    let margin_x = style.margin_x.min(150);
+    let margin_y = style.margin_y.min(150);
+
+    let _ = sess.set_property_string("sub-font", font);
+    let _ = sess.set_property_i64("sub-font-size", i64::from(font_size));
+    let _ = sess.set_property_f64("sub-scale", f64::from(scale) / 100.0);
+    let _ = sess.set_property_string("sub-bold", if style.bold { "yes" } else { "no" });
+    let _ = sess.set_property_string("sub-italic", if style.italic { "yes" } else { "no" });
+    let _ = sess.set_property_string("sub-color", &text_color);
+    let _ = sess.set_property_string("sub-border-style", style.border_style.mpv_value());
+    let _ = sess.set_property_f64("sub-border-size", f64::from(border_size));
+    let _ = sess.set_property_string("sub-border-color", &border_color);
+    let _ = sess.set_property_f64("sub-shadow-offset", f64::from(shadow_offset));
+    let _ = sess.set_property_string("sub-shadow-color", &shadow_color);
+    let _ = sess.set_property_f64("sub-blur", f64::from(blur));
+    let _ = sess.set_property_string("sub-back-color", &back_color);
+    let _ = sess.set_property_f64("sub-spacing", f64::from(spacing));
+    let _ = sess.set_property_string("sub-align-x", style.align_x.mpv_value());
+    let _ = sess.set_property_string("sub-align-y", style.align_y.mpv_value());
+    let _ = sess.set_property_i64("sub-pos", i64::from(pos));
+    let _ = sess.set_property_i64("secondary-sub-pos", i64::from(sec_pos));
+    let _ = sess.set_property_f64("secondary-sub-delay", f64::from(sec_delay) / 1000.0);
+    let _ = sess.set_property_i64("sub-margin-x", i64::from(margin_x));
+    let _ = sess.set_property_i64("sub-margin-y", i64::from(margin_y));
     let _ = sess.set_property_string(
-        "sub-back-color",
-        &format!("0.0/0.0/0.0/{caption_bg_opacity:.3}"),
+        "sub-use-margins",
+        if style.use_margins { "yes" } else { "no" },
     );
-    let _ = sess.set_property_string("tone-mapping", if hdr_to_sdr { "bt.2390" } else { "auto" });
-    let _ = sess.set_property_string("target-trc", if hdr_to_sdr { "srgb" } else { "auto" });
-    if let Some(dev) = audio_device {
+    let _ = sess.set_property_string("sub-ass-override", style.ass_override.mpv_value());
+    let _ = sess.set_property_string(
+        "sub-fix-timing",
+        if style.fix_timing { "yes" } else { "no" },
+    );
+}
+
+fn apply_persisted_prefs_to_session(sess: &MpvRenderSession, inner: &MpvEngineInner) {
+    let af = build_mpv_audio_filter_chain_with_eq(
+        inner.audio_enhancement,
+        &inner.equalizer,
+        inner.loudness_norm,
+        inner.skip_silence,
+    );
+    let _ = sess.set_property_string("af", &af);
+    let _ = apply_filters_transform_and_shaders(
+        sess,
+        &inner.video_filters,
+        &inner.video_transform,
+        &inner.video_shaders,
+    );
+    apply_audio_and_caption_prefs(
+        sess,
+        &RuntimeAudioCaptionPrefs {
+            audio_delay_ms: inner.audio_delay_ms,
+            subtitle_style: &inner.subtitle_style,
+            caption_font_scale_pct: inner.caption_font_scale_pct,
+            subtitle_delay_ms: inner.subtitle_delay_ms,
+            hdr_to_sdr: inner.hdr_to_sdr,
+            shaders: &inner.video_shaders,
+            audio_device: inner.audio_device.as_deref(),
+        },
+    );
+}
+
+fn apply_video_shader_props_exact(sess: &MpvRenderSession, shaders: &VideoQualityShaderSettings) {
+    let _ = sess.set_property_string("tone-mapping", shaders.hdr_tone_mapping.mpv_value());
+    let _ = sess.set_property_string("deband", if shaders.deband_enabled { "yes" } else { "no" });
+    let _ = sess.set_property_string(
+        "icc-profile-auto",
+        if shaders.icc_profile_auto {
+            "yes"
+        } else {
+            "no"
+        },
+    );
+    let glsl = format_glsl_shaders_list(&shaders.custom_glsl_shaders);
+    let _ = sess.set_property_string("glsl-shaders", &glsl);
+}
+
+fn apply_audio_and_caption_prefs(sess: &MpvRenderSession, prefs: &RuntimeAudioCaptionPrefs<'_>) {
+    let _ = sess.set_property_f64("audio-delay", f64::from(prefs.audio_delay_ms) / 1000.0);
+    apply_subtitle_style(sess, prefs.subtitle_style, prefs.caption_font_scale_pct);
+    let _ = sess.set_property_f64("sub-delay", f64::from(prefs.subtitle_delay_ms) / 1000.0);
+
+    let effective_tm =
+        if prefs.hdr_to_sdr && prefs.shaders.hdr_tone_mapping == HdrToneMappingMode::Auto {
+            "bt.2390"
+        } else {
+            prefs.shaders.hdr_tone_mapping.mpv_value()
+        };
+    let _ = sess.set_property_string("tone-mapping", effective_tm);
+    let _ = sess.set_property_string("target-trc", if prefs.hdr_to_sdr { "srgb" } else { "auto" });
+    let _ = sess.set_property_string(
+        "deband",
+        if prefs.shaders.deband_enabled {
+            "yes"
+        } else {
+            "no"
+        },
+    );
+    let _ = sess.set_property_string(
+        "icc-profile-auto",
+        if prefs.shaders.icc_profile_auto {
+            "yes"
+        } else {
+            "no"
+        },
+    );
+    let glsl = format_glsl_shaders_list(&prefs.shaders.custom_glsl_shaders);
+    let _ = sess.set_property_string("glsl-shaders", &glsl);
+
+    if let Some(dev) = prefs.audio_device {
         let _ = sess.set_property_string("audio-device", dev);
     }
 }
 
-fn apply_filters_and_transform(
+fn apply_filters_transform_and_shaders(
     sess: &MpvRenderSession,
     filters: &VideoFilterSettings,
     transform: &VideoTransformSettings,
+    shaders: &VideoQualityShaderSettings,
 ) -> Result<(), PlayerError> {
     if filters.enabled {
         sess.set_property_i64(
@@ -3056,7 +3643,7 @@ fn apply_filters_and_transform(
     }
     let deg_str = transform.rotation.degrees().to_string();
     sess.set_property_string("video-rotate", &deg_str)?;
-    let vf = build_mpv_video_filter_chain(filters, transform);
+    let vf = build_mpv_video_filter_chain_with_shaders(filters, *transform, shaders);
     sess.set_property_string("vf", &vf)
 }
 
@@ -3186,5 +3773,90 @@ mod tests {
         let state = signal.seek_lock.lock().expect("seek lock");
         assert!(state.pending.is_none());
         assert!(state.last_dispatch.is_none());
+    }
+
+    #[test]
+    fn engine_persists_eq_shaders_and_subtitle_studio_state_without_runtime() {
+        let missing = PathBuf::from("nonexistent-ecclesia-libmpv-9999.dll");
+        let engine = MpvRenderEngine::new_shared(
+            Some(PathBuf::from("nonexistent-packs-dir")),
+            Some(missing),
+            None,
+        );
+
+        let eq = AudioEqualizerSettings {
+            enabled: true,
+            mono_downmix: true,
+            ..AudioEqualizerSettings::default()
+        };
+        engine.set_audio_equalizer(&eq).expect("persist eq");
+
+        let shaders = VideoQualityShaderSettings {
+            hdr_tone_mapping: HdrToneMappingMode::Spline,
+            deband_enabled: true,
+            icc_profile_auto: true,
+            ..VideoQualityShaderSettings::default()
+        };
+        engine
+            .set_video_quality_shaders(&shaders)
+            .expect("persist shaders");
+
+        engine
+            .set_subtitle_delay_ms(25_000)
+            .expect("persist clamped subtitle delay");
+        engine
+            .set_caption_style_full(Some("Segoe UI"), "#ffdd00", 3.5, 90, 125, 60)
+            .expect("persist full subtitle studio style");
+
+        // Reject missing external subtitle files before requiring a runtime session.
+        let missing_sub = Path::new("definitely-missing-captions-9999.vtt");
+        assert!(matches!(
+            engine.add_external_subtitle_file(missing_sub, false),
+            Err(PlayerError::InvalidParameter(_))
+        ));
+        assert!(matches!(
+            engine.load_secondary_subtitle_url("   ", None),
+            Err(PlayerError::InvalidParameter(_))
+        ));
+
+        {
+            let guard = engine.inner.lock().expect("inner lock");
+            assert_eq!(guard.equalizer, eq);
+            assert_eq!(guard.video_shaders, shaders);
+            assert_eq!(guard.subtitle_delay_ms, 10_000);
+            assert_eq!(
+                guard.subtitle_style.font_family.as_deref(),
+                Some("Segoe UI")
+            );
+            assert_eq!(guard.subtitle_style.text_color_hex, "#FFDD00");
+            assert!((guard.subtitle_style.border_size - 3.5).abs() < f32::EPSILON);
+            assert_eq!(guard.subtitle_style.vertical_pos_percent, 90);
+            assert_eq!(guard.caption_font_scale_pct, 125);
+            assert_eq!(guard.subtitle_style.background_opacity, 60);
+        }
+
+        // Persist complete SubtitleStyleSettings preset and custom studio properties.
+        let mut studio = ecclesia_tube_core::SubtitleStylePreset::StudyHighContrast.to_settings();
+        studio.font_family = Some("Inter".to_owned());
+        studio.align_x = ecclesia_tube_core::SubtitleAlignX::Left;
+        studio.align_y = ecclesia_tube_core::SubtitleAlignY::Top;
+        studio.ass_override = ecclesia_tube_core::SubtitleAssOverride::Force;
+        studio.secondary_pos_percent = 12;
+        studio.secondary_delay_ms = -350;
+        studio.margin_x = 40;
+        studio.margin_y = 28;
+        studio.use_margins = false;
+        studio.fix_timing = false;
+        engine
+            .set_subtitle_style(&studio, 420)
+            .expect("persist full SubtitleStyleSettings");
+
+        {
+            let guard = engine.inner.lock().expect("inner lock");
+            assert_eq!(guard.subtitle_style, studio);
+            assert_eq!(guard.caption_font_scale_pct, 300);
+        }
+
+        engine.shutdown();
     }
 }

@@ -1207,63 +1207,226 @@ fn render_playlist_collection(
             .into_element();
     }
 
-    let mut grid = view().flex_row().flex_wrap().gap_4();
+    let blur_thumbs = store
+        .settings
+        .with_untracked(|s| s.distraction.blur_thumbnails);
+    let mut grid = view().flex_row().flex_wrap().gap_5();
     for pl in items {
-        let pid = pl.id.clone();
-        let card = if is_modern {
-            view()
-                .w(move || Length::from(px(store.grid_card_width_px(300.0))))
-                .rounded_xl()
-                .bg(move || theme().card)
-                .p_4()
-                .gap_2()
-        } else {
-            ui_surface()
-                .w(move || Length::from(px(store.grid_card_width_px(300.0))))
-                .gap_2()
-        };
-        grid = grid.child(
-            card.child(
-                text(pl.title)
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .number_of_lines(2u32)
-                    .text_color(move || theme().card_foreground),
-            )
-            .child((!pl.description.trim().is_empty()).then(|| {
-                text(pl.description)
-                    .text_xs()
-                    .number_of_lines(2u32)
-                    .text_color(move || theme().muted_foreground)
-            }))
-            .child(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(ui_badge(
-                        format!("{} videos", pl.item_count),
-                        BadgeTone::Neutral,
-                    ))
-                    .child(if is_modern {
-                        ui_soft_pill_button("Open Playlist", move || {
-                            store.open_remote_playlist(pid.clone());
-                        })
-                        .into_element()
-                    } else {
-                        ui_button(
-                            "Open Playlist",
-                            ButtonVariant::Primary,
-                            ControlSize::Xs,
-                            move || store.open_remote_playlist(pid.clone()),
-                        )
-                        .into_element()
-                    }),
-            ),
-        );
+        grid = grid.child(render_playlist_grid_card(store, pl, is_modern, blur_thumbs));
     }
     grid.into_element()
+}
+
+/// Renders a YouTube-style `16:9` playlist collection card with stacked deck strip, main cover
+/// thumbnail, bottom-right video count pill, live grid zoom (`Ctrl+=`/`Ctrl+-`/`Ctrl+Wheel`), and
+/// quick Save / Combine actions matching the main video grid.
+pub(crate) fn render_playlist_grid_card(
+    store: AppStore,
+    pl: PlaylistSummary,
+    is_modern: bool,
+    blur_thumbs: bool,
+) -> View {
+    let palette_fn = move || store.current_palette();
+    let menu_open = signal(false);
+    let pid_open = pl.id.clone();
+    let pid_title = pl.id.clone();
+    let pid_menu_open = pl.id.clone();
+    let pid_copy = pl.id.clone();
+    let pl_save = pl.clone();
+    let pl_merge = pl.clone();
+    let thumb_url = pl.thumbnail_url.clone();
+    let title_str = SharedString::from(pl.title.clone());
+    let count_label = if pl.item_count == 1 {
+        SharedString::from("1 video")
+    } else if pl.item_count > 1 {
+        SharedString::from(format!("{} videos", pl.item_count))
+    } else {
+        SharedString::from("Playlist")
+    };
+    let subtitle = if pl.description.trim().is_empty() {
+        SharedString::from("View full playlist")
+    } else {
+        SharedString::from(pl.description.clone())
+    };
+
+    let thumb_block = view()
+        .w_full()
+        .gap(px(2.0))
+        // Subtle YouTube-style stacked playlist deck strip above the main cover thumbnail
+        .child(
+            view()
+                .mx_3()
+                .h(px(4.0))
+                .rounded_t_md()
+                .bg(move || theme().muted_foreground.opacity(0.28)),
+        )
+        .child(
+            button()
+                .accessibility_label(title_str.clone())
+                .on_press(move || store.open_remote_playlist(pid_open.clone()))
+                .w_full()
+                .h(move || {
+                    Length::from(px((store.grid_card_width_px(292.0) * 9.0 / 16.0).round()))
+                })
+                .when(is_modern, |b| b.rounded_xl())
+                .bg(move || {
+                    theme()
+                        .color("video-stage")
+                        .unwrap_or_else(|| AdaptiveColor::from(black()))
+                })
+                .overflow_hidden()
+                .relative()
+                .child(
+                    view()
+                        .flex_1()
+                        .w_full()
+                        .h_full()
+                        .items_center()
+                        .justify_center()
+                        .child(icon_svg(IconId::Playlists, palette_fn, "hud-muted", 32.0)),
+                )
+                .child(match (thumb_url, blur_thumbs) {
+                    (Some(url), false) => Some(
+                        image(url)
+                            .absolute()
+                            .inset_0()
+                            .w_full()
+                            .h_full()
+                            .object_fit(ResizeMode::Cover),
+                    ),
+                    _ => None,
+                })
+                .child(
+                    view()
+                        .absolute()
+                        .bottom_2()
+                        .right_2()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .px(px(7.0))
+                        .py(px(3.0))
+                        .rounded_sm()
+                        .bg(move || {
+                            theme()
+                                .color("hud-scrim")
+                                .unwrap_or_else(|| AdaptiveColor::from(black()))
+                                .opacity(0.88)
+                        })
+                        .child(icon_svg(
+                            IconId::Playlists,
+                            palette_fn,
+                            "hud-foreground",
+                            12.0,
+                        ))
+                        .child(
+                            text(count_label)
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .tabular_nums()
+                                .text_color(move || {
+                                    theme()
+                                        .color("hud-foreground")
+                                        .unwrap_or_else(|| theme().primary_foreground)
+                                }),
+                        ),
+                ),
+        );
+
+    let meta_row = view()
+        .flex_row()
+        .items_start()
+        .justify_between()
+        .gap_2()
+        .when(is_modern, |v| v.px_1())
+        .when(!is_modern, |v| v.px_3().pb_3().pt_1())
+        .child(
+            button()
+                .flex_1()
+                .min_w(px(0.0))
+                .items_start()
+                .on_press(move || store.open_remote_playlist(pid_title.clone()))
+                .child(
+                    view()
+                        .w_full()
+                        .gap_1()
+                        .child(
+                            text(title_str)
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .number_of_lines(2u32)
+                                .text_color(move || theme().foreground),
+                        )
+                        .child(
+                            text(subtitle)
+                                .text_xs()
+                                .number_of_lines(1u32)
+                                .text_color(move || theme().muted_foreground),
+                        ),
+                ),
+        )
+        .child(ui_borderless_icon_tooltip_button(
+            IconId::More,
+            "Playlist actions",
+            move || menu_open.get(),
+            false,
+            palette_fn,
+            move || menu_open.update(|o| *o = !*o),
+        ));
+
+    let menu_popover = when(
+        move || menu_open.get(),
+        move || {
+            let pid_open = pid_menu_open.clone();
+            let pid_copy = pid_copy.clone();
+            let pl_save = pl_save.clone();
+            let pl_merge = pl_merge.clone();
+            view()
+                .p_2()
+                .gap_1()
+                .rounded_xl()
+                .border_1()
+                .border_color(move || theme().border)
+                .bg(move || theme().popover)
+                .child(channel_menu_row("Open Playlist", move || {
+                    store.open_remote_playlist(pid_open.clone());
+                    menu_open.set(false);
+                }))
+                .child(channel_menu_row("Save as Local Playlist", move || {
+                    store.save_youtube_playlist_as_local(pl_save.clone(), None);
+                    menu_open.set(false);
+                }))
+                .child(channel_menu_row("Add to Saved Playlist...", move || {
+                    store.open_merge_remote_playlist_modal(pl_merge.clone(), None);
+                    menu_open.set(false);
+                }))
+                .child(channel_menu_row("Copy Playlist URL", move || {
+                    store.copy_playlist_url(&pid_copy);
+                    menu_open.set(false);
+                }))
+        },
+    );
+
+    if is_modern {
+        view()
+            .w(move || Length::from(px(store.grid_card_width_px(292.0))))
+            .gap_2()
+            .child(thumb_block)
+            .child(meta_row)
+            .child(menu_popover)
+    } else {
+        view()
+            .w(move || Length::from(px(store.grid_card_width_px(292.0))))
+            .rounded_lg()
+            .border_1()
+            .border_color(move || theme().border)
+            .bg(move || theme().card)
+            .overflow_hidden()
+            .gap_2()
+            .child(thumb_block)
+            .child(meta_row)
+            .child(menu_popover)
+    }
 }
 
 fn render_community_post_card(

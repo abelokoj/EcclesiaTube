@@ -6,6 +6,145 @@ use serde::{Deserialize, Serialize};
 
 use crate::id::{ChannelId, PlaylistId, VideoId};
 
+/// Source media platform detected for an online URL, podcast feed, direct stream, or local file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MediaPlatformKind {
+    /// YouTube video, channel, playlist, or live broadcast.
+    #[default]
+    YouTube,
+    /// Federated PeerTube video instance (`/w/<id>` or `/videos/watch/<uuid>`).
+    PeerTube,
+    /// Odysee / LBRY decentralized video channel or claim.
+    Odysee,
+    /// Vimeo public video page.
+    Vimeo,
+    /// Dailymotion public video page.
+    Dailymotion,
+    /// Internet Archive audio/video item (`archive.org/details/<id>`).
+    InternetArchive,
+    /// Podcast RSS or Atom feed with audio/video enclosures.
+    PodcastRss,
+    /// Direct HLS (`.m3u8`), DASH (`.mpd`), or progressive media stream URL.
+    DirectStream,
+    /// Local video, music, or audio file on disk.
+    LocalFile,
+    /// Twitch channel or VOD URL.
+    Twitch,
+    /// Rumble video URL.
+    Rumble,
+}
+
+impl MediaPlatformKind {
+    /// Concise display label for UI source badges and tooltips.
+    #[must_use]
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::YouTube => "YouTube",
+            Self::PeerTube => "PeerTube",
+            Self::Odysee => "Odysee",
+            Self::Vimeo => "Vimeo",
+            Self::Dailymotion => "Dailymotion",
+            Self::InternetArchive => "Internet Archive",
+            Self::PodcastRss => "Podcast RSS",
+            Self::DirectStream => "Direct Stream",
+            Self::LocalFile => "Local Media",
+            Self::Twitch => "Twitch",
+            Self::Rumble => "Rumble",
+        }
+    }
+
+    /// Detects the most likely [`MediaPlatformKind`] from a raw URL or local path string.
+    #[must_use]
+    pub fn detect_from_input(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.starts_with("file://")
+            || (trimmed.len() >= 3
+                && trimmed.as_bytes()[0].is_ascii_alphabetic()
+                && trimmed.as_bytes()[1] == b':'
+                && (trimmed.as_bytes()[2] == b'\\' || trimmed.as_bytes()[2] == b'/'))
+            || trimmed.starts_with('/')
+        {
+            return Some(Self::LocalFile);
+        }
+        if !lower.starts_with("http://") && !lower.starts_with("https://") {
+            return None;
+        }
+        let without_scheme = lower
+            .strip_prefix("https://")
+            .or_else(|| lower.strip_prefix("http://"))
+            .unwrap_or(&lower);
+        let (host_port, path_and_query) = without_scheme
+            .split_once('/')
+            .map(|(h, p)| (h, format!("/{p}")))
+            .unwrap_or((without_scheme, String::new()));
+        let host = host_port
+            .split(':')
+            .next()
+            .unwrap_or(host_port)
+            .trim_start_matches("www.")
+            .trim_start_matches("m.");
+        let path_only = path_and_query.split('?').next().unwrap_or(&path_and_query);
+
+        if host == "youtube.com"
+            || host == "youtu.be"
+            || host == "music.youtube.com"
+            || host == "youtube-nocookie.com"
+        {
+            return Some(Self::YouTube);
+        }
+        if host == "odysee.com" || host.ends_with(".odysee.com") {
+            return Some(Self::Odysee);
+        }
+        if host == "vimeo.com" || host == "player.vimeo.com" {
+            return Some(Self::Vimeo);
+        }
+        if host == "dailymotion.com" || host == "dai.ly" {
+            return Some(Self::Dailymotion);
+        }
+        if host == "archive.org" && path_only.starts_with("/details/") {
+            return Some(Self::InternetArchive);
+        }
+        if host == "twitch.tv" || host.ends_with(".twitch.tv") {
+            return Some(Self::Twitch);
+        }
+        if host == "rumble.com" || host.ends_with(".rumble.com") {
+            return Some(Self::Rumble);
+        }
+        if path_only.ends_with(".m3u8")
+            || path_only.ends_with(".mpd")
+            || path_only.ends_with(".mp4")
+            || path_only.ends_with(".mkv")
+            || path_only.ends_with(".webm")
+            || path_only.ends_with(".mp3")
+            || path_only.ends_with(".flac")
+            || path_only.ends_with(".opus")
+            || path_only.ends_with(".ogg")
+            || path_only.ends_with(".wav")
+            || path_only.ends_with(".aac")
+            || path_only.ends_with(".m4a")
+        {
+            return Some(Self::DirectStream);
+        }
+        if path_only.ends_with(".rss")
+            || path_only.ends_with(".xml")
+            || path_only.contains("/feed")
+            || path_only.contains("/rss")
+            || path_only.contains("podcast")
+        {
+            return Some(Self::PodcastRss);
+        }
+        if path_only.starts_with("/w/") || path_only.starts_with("/videos/watch/") {
+            return Some(Self::PeerTube);
+        }
+        None
+    }
+}
+
 /// Feed category tabs for subscriptions and channel pages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -492,6 +631,9 @@ pub struct PlaylistSummary {
     pub description: String,
     /// Total item count.
     pub item_count: usize,
+    /// Optional primary cover thumbnail URL for this playlist or podcast collection.
+    #[serde(default)]
+    pub thumbnail_url: Option<String>,
     /// Whether this playlist is stored locally (rather than fetched remotely).
     pub is_local: bool,
     /// Whether deletion is protected (such as built-in Watch Later or Favorites).

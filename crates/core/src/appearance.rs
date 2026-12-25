@@ -289,3 +289,14 @@ impl UiLayoutStyle {
         }
     }
 }
+
+/// Presentation layout for subscribed channels inside the left navigation sidebar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SidebarChannelsLayout {
+    /// Vertical rows showing each channel's circular avatar beside its name, with hover tooltip.
+    #[default]
+    List,
+    /// Multi-column grid of larger circular channel avatars with hover name tooltips.
+    Grid,
+}

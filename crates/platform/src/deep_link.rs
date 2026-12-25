@@ -1,9 +1,12 @@
 //! Deep-link URL parser (`ecclesiatube://`, watch, short links, Shorts, Live, channels,
-//! `@handle` routes, playlists, and search queries) plus Windows user-scope URL protocol helpers.
+//! `@handle` routes, playlists, search queries, local media files, and external media URLs) plus
+//! Windows user-scope URL protocol helpers.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use ecclesia_tube_core::{ChannelId, PlaylistId, VideoId};
+use ecclesia_tube_core::{
+    ChannelId, MediaPlatformKind, PlaylistId, VideoId, classify_media_extension,
+};
 
 use crate::PlatformError;
 
@@ -28,9 +31,15 @@ pub enum DeepLinkTarget {
     Playlist(PlaylistId),
     /// Execute a search query.
     Search(String),
+    /// Open a local video, music, audio, or playlist file directly from disk.
+    LocalFile(PathBuf),
+    /// Open a non-YouTube external HTTP/HTTPS media URL (PeerTube, Odysee, Vimeo, Dailymotion,
+    /// Internet Archive, Podcast RSS, direct stream, Twitch, or Rumble).
+    ExternalMediaUrl(String),
 }
 
-/// Parses an `ecclesiatube://`, `youtu.be`, or `youtube.com` URL into a [`DeepLinkTarget`].
+/// Parses an `ecclesiatube://`, YouTube, external media platform URL, or local media file path
+/// into a [`DeepLinkTarget`].
 ///
 /// # Errors
 /// Returns [`PlatformError::UnrecognizedLink`] if the input does not match a supported link format.
@@ -45,11 +54,25 @@ pub fn parse_deep_link(raw: &str) -> Result<DeepLinkTarget, PlatformError> {
     // Handle direct `ecclesiatube://` short forms (`watch/<id>`, `video/<id>`, `channel/<id>`,
     // `@handle`, `playlist/<id>`, `search?q=...`, `search/<query>`).
     if stripped.len() != trimmed.len()
-        && !stripped.starts_with("http://")
-        && !stripped.starts_with("https://")
+        && !is_http_or_https(stripped)
+        && strip_prefix_ignore_ascii_case(stripped, "file://").is_none()
         && let Some(target) = parse_scheme_relative(stripped)
     {
         return Ok(target);
+    }
+
+    // Handle `file:///...` URIs, Windows drive/UNC paths, and POSIX absolute media paths.
+    if let Some(local_path) = parse_local_file_target(stripped) {
+        return Ok(DeepLinkTarget::LocalFile(local_path));
+    }
+
+    // Detect non-YouTube external media URLs before YouTube path heuristics (so `/@handle` on
+    // Odysee or `/embed/` on Vimeo/Rumble routes as an external media URL instead of YouTube).
+    if is_http_or_https(stripped)
+        && let Some(platform) = MediaPlatformKind::detect_from_input(stripped)
+        && is_external_http_platform(platform)
+    {
+        return Ok(DeepLinkTarget::ExternalMediaUrl(stripped.to_owned()));
     }
 
     // Handle `youtu.be/<id>` short links.
@@ -141,6 +164,127 @@ pub fn parse_deep_link(raw: &str) -> Result<DeepLinkTarget, PlatformError> {
     }
 
     Err(PlatformError::UnrecognizedLink(trimmed.to_owned()))
+}
+
+fn is_http_or_https(raw: &str) -> bool {
+    strip_prefix_ignore_ascii_case(raw, "https://").is_some()
+        || strip_prefix_ignore_ascii_case(raw, "http://").is_some()
+}
+
+const fn is_external_http_platform(platform: MediaPlatformKind) -> bool {
+    matches!(
+        platform,
+        MediaPlatformKind::PeerTube
+            | MediaPlatformKind::Odysee
+            | MediaPlatformKind::Vimeo
+            | MediaPlatformKind::Dailymotion
+            | MediaPlatformKind::InternetArchive
+            | MediaPlatformKind::PodcastRss
+            | MediaPlatformKind::DirectStream
+            | MediaPlatformKind::Twitch
+            | MediaPlatformKind::Rumble
+    )
+}
+
+fn parse_local_file_target(raw: &str) -> Option<PathBuf> {
+    let unquoted = strip_matching_quotes(raw.trim());
+    if unquoted.is_empty() {
+        return None;
+    }
+
+    let candidate = if let Some(rest) = strip_prefix_ignore_ascii_case(unquoted, "file://") {
+        let rest_no_host = strip_prefix_ignore_ascii_case(rest, "localhost")
+            .filter(|after| after.starts_with('/'))
+            .unwrap_or(rest);
+        let decoded = percent_decode_path(rest_no_host);
+        normalize_file_uri_path(&decoded)
+    } else if is_windows_drive_path(unquoted)
+        || unquoted.starts_with(r"\\")
+        || (unquoted.starts_with('/') && !unquoted.starts_with("//"))
+    {
+        PathBuf::from(unquoted)
+    } else {
+        return None;
+    };
+
+    if has_recognized_media_extension(&candidate) || candidate.is_file() {
+        Some(candidate)
+    } else {
+        None
+    }
+}
+
+fn has_recognized_media_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .and_then(classify_media_extension)
+        .is_some()
+}
+
+fn is_windows_drive_path(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/')
+}
+
+fn normalize_file_uri_path(decoded: &str) -> PathBuf {
+    let bytes = decoded.as_bytes();
+    if bytes.len() >= 4
+        && bytes[0] == b'/'
+        && bytes[1].is_ascii_alphabetic()
+        && bytes[2] == b':'
+        && (bytes[3] == b'/' || bytes[3] == b'\\')
+    {
+        PathBuf::from(&decoded[1..])
+    } else {
+        PathBuf::from(decoded)
+    }
+}
+
+fn strip_matching_quotes(raw: &str) -> &str {
+    if raw.len() >= 2
+        && ((raw.starts_with('"') && raw.ends_with('"'))
+            || (raw.starts_with('\'') && raw.ends_with('\'')))
+    {
+        &raw[1..raw.len() - 1]
+    } else {
+        raw
+    }
+}
+
+fn strip_prefix_ignore_ascii_case<'a>(raw: &'a str, prefix: &str) -> Option<&'a str> {
+    if raw.len() >= prefix.len()
+        && raw.is_char_boundary(prefix.len())
+        && raw[..prefix.len()].eq_ignore_ascii_case(prefix)
+    {
+        Some(&raw[prefix.len()..])
+    } else {
+        None
+    }
+}
+
+fn percent_decode_path(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut idx = 0;
+    while idx < bytes.len() {
+        if bytes[idx] == b'%'
+            && idx + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (
+                from_hex_nibble(bytes[idx + 1]),
+                from_hex_nibble(bytes[idx + 2]),
+            )
+        {
+            out.push((hi << 4) | lo);
+            idx += 3;
+        } else {
+            out.push(bytes[idx]);
+            idx += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn strip_custom_scheme(raw: &str) -> &str {
@@ -720,6 +864,74 @@ mod tests {
         assert_eq!(
             format_protocol_open_command(exe),
             r#""D:\Program Files\Ecclesia Tube\ecclesiatube.exe" "%1""#
+        );
+    }
+
+    #[test]
+    fn parses_local_media_file_uris_windows_paths_posix_paths_and_existing_files() {
+        let win = parse_deep_link(r"D:\Media\Videos\Lecture_01.mkv")
+            .expect("parse windows local media path");
+        assert_eq!(
+            win,
+            DeepLinkTarget::LocalFile(PathBuf::from(r"D:\Media\Videos\Lecture_01.mkv"))
+        );
+
+        let file_uri_win = parse_deep_link("file:///C:/Music/Track%2001%20C++.flac")
+            .expect("parse file:/// windows uri");
+        assert_eq!(
+            file_uri_win,
+            DeepLinkTarget::LocalFile(PathBuf::from("C:/Music/Track 01 C++.flac"))
+        );
+
+        let posix = parse_deep_link("/mnt/media/podcasts/episode.opus")
+            .expect("parse posix local media path");
+        assert_eq!(
+            posix,
+            DeepLinkTarget::LocalFile(PathBuf::from("/mnt/media/podcasts/episode.opus"))
+        );
+
+        let file_uri_posix =
+            parse_deep_link("file:///home/user/demo.mp4").expect("parse file:/// posix uri");
+        assert_eq!(
+            file_uri_posix,
+            DeepLinkTarget::LocalFile(PathBuf::from("/home/user/demo.mp4"))
+        );
+
+        let temp = tempfile::TempDir::new().expect("tempdir");
+        let existing_file = temp.path().join("custom_stream.bin");
+        std::fs::write(&existing_file, b"media-bytes").expect("write temp file");
+        let existing_target =
+            parse_deep_link(&existing_file.to_string_lossy()).expect("parse existing disk file");
+        assert_eq!(existing_target, DeepLinkTarget::LocalFile(existing_file));
+
+        assert!(parse_deep_link("/nonexistent/notes.txt").is_err());
+    }
+
+    #[test]
+    fn parses_external_multi_platform_media_urls() {
+        let urls = [
+            "https://peertube.example.org/w/abc123XYZ",
+            "https://odysee.com/@SystemsChannel:1/zero-copy-video:a",
+            "https://vimeo.com/123456789",
+            "https://www.dailymotion.com/video/x8abcde",
+            "https://archive.org/details/prelinger_sample_1955",
+            "https://feeds.example.org/podcast/show.rss",
+            "https://cdn.example.org/live/stream.m3u8",
+            "https://cdn.example.org/audio/symphony.flac",
+            "https://www.twitch.tv/livechannel",
+            "https://rumble.com/v123abc-demo.html",
+        ];
+
+        for url in urls {
+            let parsed = parse_deep_link(url).expect("parse external media url");
+            assert_eq!(parsed, DeepLinkTarget::ExternalMediaUrl(url.to_owned()));
+        }
+
+        let wrapped = parse_deep_link("ecclesiatube://https://vimeo.com/123456789")
+            .expect("parse wrapped external media url");
+        assert_eq!(
+            wrapped,
+            DeepLinkTarget::ExternalMediaUrl("https://vimeo.com/123456789".to_owned())
         );
     }
 }

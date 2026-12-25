@@ -92,6 +92,7 @@ fn core_store_and_encrypted_crdt_sync_converge_without_leaking_parental_secrets(
             name: "Study".to_owned(),
             badge_color_hex: "#2563EB".to_owned(),
             is_all_channels: false,
+            kind: ecclesia_tube_core::WorkspaceKind::Online,
             created_at_unix: 100,
         })
         .expect("create study profile");
@@ -166,6 +167,7 @@ fn core_store_and_encrypted_crdt_sync_converge_without_leaking_parental_secrets(
             title: "DirectComposition Notes".to_owned(),
             description: "Hardware video pipeline".to_owned(),
             item_count: 0,
+            thumbnail_url: None,
             is_local: true,
             is_protected: false,
             updated_at_unix: 160,

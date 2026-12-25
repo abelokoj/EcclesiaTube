@@ -24,9 +24,10 @@ pub use external::{
 pub use mpv::{
     MAX_PLAYBACK_RATE, MAX_VOLUME_BOOST, MIN_PLAYBACK_RATE, MIN_VOLUME_BOOST, MPV_API_VERSION_MIN,
     MpvBackend, MpvConfig, MpvPlayerEvent, build_mpv_audio_filter_chain,
-    build_mpv_audio_filter_chain_full, build_mpv_video_filter_chain, discover_libmpv_candidates,
-    discover_libmpv_library, is_libmpv_available, map_filter_multiplier_to_mpv, map_hue_deg_to_mpv,
-    probe_libmpv,
+    build_mpv_audio_filter_chain_full, build_mpv_audio_filter_chain_with_eq,
+    build_mpv_video_filter_chain, build_mpv_video_filter_chain_with_shaders,
+    discover_libmpv_candidates, discover_libmpv_library, format_mpv_argb_hex, is_libmpv_available,
+    map_filter_multiplier_to_mpv, map_hue_deg_to_mpv, probe_libmpv,
 };
 pub use native_engine::{
     CapturedFrame, MAX_SW_RENDER_HEIGHT, MAX_SW_RENDER_WIDTH, MPV_RENDER_API_TYPE_SW,

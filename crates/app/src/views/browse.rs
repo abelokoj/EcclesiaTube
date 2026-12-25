@@ -27,6 +27,7 @@ use crate::ui::components::{
     ui_video_card_rich,
 };
 use crate::ui::icons::{IconId, icon_svg, ui_icon};
+use crate::views::channel::render_playlist_grid_card;
 
 /// Renders the Subscriptions feed view for the active profile or selected nested folder.
 pub(crate) fn subscriptions_view(store: AppStore) -> impl IntoElement {
@@ -2056,47 +2057,13 @@ pub(crate) fn search_results_view(store: AppStore) -> impl IntoElement {
                             );
                         }
                         SearchResultItem::Playlist(pl) => {
-                            let pid = pl.id.clone();
-                            let pl_card = if is_modern {
-                                view().rounded_xl().bg(move || theme().card).p_4()
-                            } else {
-                                ui_surface()
-                            };
-                            container = container.child(
-                                pl_card
-                                    .flex_row()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_3()
-                                    .child(
-                                        view()
-                                            .gap_1()
-                                            .child(
-                                                text(pl.title)
-                                                    .text_sm()
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(move || theme().card_foreground),
-                                            )
-                                            .child(ui_badge(
-                                                format!("{} videos", pl.item_count),
-                                                BadgeTone::Neutral,
-                                            )),
-                                    )
-                                    .child(if is_modern {
-                                        ui_soft_pill_button("Open Playlist", move || {
-                                            store.open_remote_playlist(pid.clone());
-                                        })
-                                        .into_element()
-                                    } else {
-                                        ui_button(
-                                            "Open Playlist",
-                                            ButtonVariant::Secondary,
-                                            ControlSize::Sm,
-                                            move || store.open_remote_playlist(pid.clone()),
-                                        )
-                                        .into_element()
-                                    }),
-                            );
+                            has_videos = true;
+                            cards = cards.child(render_playlist_grid_card(
+                                store,
+                                pl,
+                                is_modern,
+                                distraction.blur_thumbnails,
+                            ));
                         }
                     }
                 }

@@ -558,6 +558,8 @@ struct WirePlaylistCard {
     title: String,
     #[serde(rename = "videoCount", default)]
     video_count: usize,
+    #[serde(rename = "playlistThumbnail", default)]
+    playlist_thumbnail: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -570,6 +572,8 @@ struct WirePlaylistDetail {
     description: String,
     #[serde(rename = "videoCount", default)]
     video_count: usize,
+    #[serde(rename = "playlistThumbnail", default)]
+    playlist_thumbnail: Option<String>,
     #[serde(default)]
     videos: Vec<WireVideoCard>,
 }
@@ -799,11 +803,18 @@ fn parse_proxy_playlist_json(
             })
         })
         .collect();
+    let thumbnail_url = doc
+        .playlist_thumbnail
+        .as_deref()
+        .map(crate::rustypipe_client::normalize_thumbnail_url)
+        .filter(|u| !u.is_empty())
+        .or_else(|| entries.first().and_then(|e| e.video.thumbnail_url.clone()));
     let summary = PlaylistSummary {
         id: PlaylistId::try_new(&doc.playlist_id).unwrap_or_else(|_| fallback_id.clone()),
         title: doc.title,
         description: doc.description,
         item_count: doc.video_count.max(entries.len()),
+        thumbnail_url,
         is_local: false,
         is_protected: false,
         updated_at_unix: 0,
@@ -871,11 +882,17 @@ fn map_wire_channel_card(card: WireChannelCard) -> Option<ChannelSummary> {
 
 fn map_wire_playlist_card(card: WirePlaylistCard) -> Option<PlaylistSummary> {
     let id = PlaylistId::try_new(&card.playlist_id).ok()?;
+    let thumbnail_url = card
+        .playlist_thumbnail
+        .as_deref()
+        .map(crate::rustypipe_client::normalize_thumbnail_url)
+        .filter(|u| !u.is_empty());
     Some(PlaylistSummary {
         id,
         title: card.title,
         description: String::new(),
         item_count: card.video_count,
+        thumbnail_url,
         is_local: false,
         is_protected: false,
         updated_at_unix: 0,

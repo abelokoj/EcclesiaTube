@@ -5,7 +5,7 @@ use ecclesia_tube_core::{ShortcutAction, ShortcutPreset, ShortcutScope};
 use nsh_base::{button, theme};
 use nsh_core::prelude::*;
 
-use crate::state::AppStore;
+use crate::state::{AppStore, PlaylistMergeSource};
 use crate::ui::components::{
     BadgeTone, ButtonVariant, ControlSize, PillState, ui_badge, ui_button, ui_input, ui_keycap,
     ui_pill_toggle, ui_separator,
@@ -18,6 +18,7 @@ pub(crate) fn shell_modals(store: AppStore) -> impl IntoElement {
     view()
         .child(shortcuts_cheatsheet_modal(store))
         .child(playlist_picker_modal(store))
+        .child(playlist_merge_modal(store))
         .child(startup_profile_picker_modal(store))
 }
 
@@ -348,6 +349,287 @@ fn playlist_picker_modal(store: AppStore) -> impl IntoElement {
                                         move || store.create_playlist(),
                                     )),
                             ),
+                    ),
+            )
+        },
+    )
+}
+
+fn playlist_merge_modal(store: AppStore) -> impl IntoElement {
+    let palette_fn = move || store.current_palette();
+    when(
+        move || store.playlist_merge_source.with(Option::is_some),
+        move || {
+            overlay().child(
+                view()
+                    .absolute()
+                    .inset_0()
+                    .items_center()
+                    .justify_center()
+                    .bg(move || {
+                        theme()
+                            .color("hud-scrim")
+                            .unwrap_or_else(|| AdaptiveColor::from(black()))
+                            .opacity(0.55)
+                    })
+                    .child(
+                        view()
+                            .w(px(470.0))
+                            .rounded_xl()
+                            .border_1()
+                            .border_color(move || theme().border)
+                            .bg(move || theme().popover)
+                            .p_4()
+                            .gap_3()
+                            .child(
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        text(move || {
+                                            match store.playlist_merge_source.get() {
+                                                Some(PlaylistMergeSource::Remote { .. }) => {
+                                                    SharedString::from(
+                                                        "Save or Combine Playlist",
+                                                    )
+                                                }
+                                                Some(PlaylistMergeSource::IntoTarget {
+                                                    target_title,
+                                                    ..
+                                                }) => SharedString::from(format!(
+                                                    "Combine into \"{target_title}\""
+                                                )),
+                                                None => SharedString::from("Combine Playlist"),
+                                            }
+                                        })
+                                        .text_base()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(move || theme().popover_foreground),
+                                    )
+                                    .child(
+                                        button()
+                                            .accessibility_label("Close combine playlist modal")
+                                            .on_press(move || {
+                                                store.playlist_merge_source.set(None);
+                                            })
+                                            .p_1()
+                                            .rounded_sm()
+                                            .hover(|s| s.bg(move || theme().accent))
+                                            .child(icon_svg(
+                                                IconId::Close,
+                                                palette_fn,
+                                                "muted-foreground",
+                                                16.0,
+                                            )),
+                                    ),
+                            )
+                            .child(dynamic(move || {
+                                let busy = store.playlist_merge_busy.get();
+                                match store.playlist_merge_source.get() {
+                                    Some(PlaylistMergeSource::Remote { summary, entries }) => {
+                                        let save_sum = summary.clone();
+                                        let save_entries = entries.clone();
+                                        let mut list_col = view().gap_2();
+                                        for pl in store.playlists.get() {
+                                            let target_id = pl.id.clone();
+                                            let s = summary.clone();
+                                            let e = entries.clone();
+                                            list_col = list_col.child(
+                                                button()
+                                                    .on_press(move || {
+                                                        store.merge_remote_playlist_into(
+                                                            s.clone(),
+                                                            e.clone(),
+                                                            target_id.clone(),
+                                                        );
+                                                    })
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .justify_between()
+                                                    .w_full()
+                                                    .px_3()
+                                                    .py_2()
+                                                    .rounded_md()
+                                                    .border_1()
+                                                    .border_color(move || theme().border)
+                                                    .bg(move || theme().card)
+                                                    .hover(|st| st.bg(move || theme().accent))
+                                                    .child(
+                                                        text(pl.title)
+                                                            .text_sm()
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(move || {
+                                                                theme().card_foreground
+                                                            }),
+                                                    )
+                                                    .child(ui_badge(
+                                                        format!("{} items", pl.item_count),
+                                                        BadgeTone::Neutral,
+                                                    )),
+                                            );
+                                        }
+
+                                        view()
+                                            .gap_3()
+                                            .child(
+                                                text(format!(
+                                                    "Combine \"{}\" into an existing saved playlist (duplicates skipped automatically) or save it as its own playlist.",
+                                                    summary.title
+                                                ))
+                                                .text_xs()
+                                                .text_color(move || theme().muted_foreground),
+                                            )
+                                            .child(ui_button(
+                                                if busy {
+                                                    "Saving playlist..."
+                                                } else {
+                                                    "Save as New Local Playlist"
+                                                },
+                                                ButtonVariant::Primary,
+                                                ControlSize::Md,
+                                                move || {
+                                                    store.save_youtube_playlist_as_local(
+                                                        save_sum.clone(),
+                                                        save_entries.clone(),
+                                                    );
+                                                    store.playlist_merge_source.set(None);
+                                                },
+                                            ))
+                                            .child(ui_separator())
+                                            .child(
+                                                text("Or merge into an existing saved playlist:")
+                                                    .text_xs()
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(move || theme().muted_foreground),
+                                            )
+                                            .child(scroll().max_h(px(230.0)).child(list_col))
+                                            .into_element()
+                                    }
+                                    Some(PlaylistMergeSource::IntoTarget {
+                                        target_id,
+                                        target_title,
+                                    }) => {
+                                        let url_target = target_id.clone();
+                                        let url_submit_target = target_id.clone();
+                                        let mut other_col = view().gap_2();
+                                        let mut other_count = 0usize;
+                                        for pl in store.playlists.get() {
+                                            if pl.id == target_id {
+                                                continue;
+                                            }
+                                            other_count += 1;
+                                            let src_id = pl.id.clone();
+                                            let dst_id = target_id.clone();
+                                            other_col = other_col.child(
+                                                button()
+                                                    .on_press(move || {
+                                                        store.merge_local_playlist_into(
+                                                            &src_id, &dst_id,
+                                                        );
+                                                    })
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .justify_between()
+                                                    .w_full()
+                                                    .px_3()
+                                                    .py_2()
+                                                    .rounded_md()
+                                                    .border_1()
+                                                    .border_color(move || theme().border)
+                                                    .bg(move || theme().card)
+                                                    .hover(|st| st.bg(move || theme().accent))
+                                                    .child(
+                                                        text(pl.title)
+                                                            .text_sm()
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(move || {
+                                                                theme().card_foreground
+                                                            }),
+                                                    )
+                                                    .child(ui_badge(
+                                                        format!("+ {} items", pl.item_count),
+                                                        BadgeTone::Primary,
+                                                    )),
+                                            );
+                                        }
+
+                                        view()
+                                            .gap_3()
+                                            .child(
+                                                text(format!(
+                                                    "Merge another saved playlist or any YouTube playlist URL/ID into \"{target_title}\"."
+                                                ))
+                                                .text_xs()
+                                                .text_color(move || theme().muted_foreground),
+                                            )
+                                            .child(
+                                                text("Add YouTube Playlist by URL or ID:")
+                                                    .text_xs()
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(move || theme().popover_foreground),
+                                            )
+                                            .child(
+                                                view()
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .gap_2()
+                                                    .child(
+                                                        ui_input(
+                                                            store.playlist_merge_url_draft,
+                                                            "Paste YouTube playlist URL (?list=...) or ID..."
+                                                                .to_owned(),
+                                                            move |raw| {
+                                                                store.merge_youtube_playlist_url_into(
+                                                                    raw.to_owned(),
+                                                                    url_submit_target.clone(),
+                                                                );
+                                                            },
+                                                        )
+                                                        .flex_1(),
+                                                    )
+                                                    .child(ui_button(
+                                                        if busy {
+                                                            "Fetching..."
+                                                        } else {
+                                                            "Fetch & Combine"
+                                                        },
+                                                        ButtonVariant::Primary,
+                                                        ControlSize::Sm,
+                                                        move || {
+                                                            let raw = store
+                                                                .playlist_merge_url_draft
+                                                                .get_untracked();
+                                                            store.merge_youtube_playlist_url_into(
+                                                                raw,
+                                                                url_target.clone(),
+                                                            );
+                                                        },
+                                                    )),
+                                            )
+                                            .child(ui_separator())
+                                            .child(
+                                                text("Or combine another saved playlist:")
+                                                    .text_xs()
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(move || theme().popover_foreground),
+                                            )
+                                            .child(if other_count == 0 {
+                                                text("Create or save another playlist first to merge local playlists.")
+                                                    .text_xs()
+                                                    .text_color(move || theme().muted_foreground)
+                                                    .into_element()
+                                            } else {
+                                                scroll()
+                                                    .max_h(px(210.0))
+                                                    .child(other_col)
+                                                    .into_element()
+                                            })
+                                            .into_element()
+                                    }
+                                    None => view().into_element(),
+                                }
+                            })),
                     ),
             )
         },

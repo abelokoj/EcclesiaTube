@@ -2,8 +2,10 @@
 //! 7-style power tab bar with custom borders/outlines, and Precision Miter 4-button
 //! window caption cluster (`[v][-][[]][x]`) supporting native Windows 11 Snap Layouts.
 
-use ecclesia_tube_core::{CaptionBoxStyle, CaptionColorPolicy, CaptionGeometry, TabBarStyle};
-use nsh_base::{button, theme};
+use ecclesia_tube_core::{
+    CaptionBoxStyle, CaptionColorPolicy, CaptionGeometry, TabBarStyle, WorkspaceKind,
+};
+use nsh_base::{button, theme, tooltip};
 use nsh_core::desktop::WindowControl;
 use nsh_core::element::ImageSrc;
 use nsh_core::prelude::*;
@@ -11,8 +13,8 @@ use nsh_core::prelude::*;
 use crate::app_icon::preview_data_uri;
 use crate::state::{AppRoute, AppStore, WorkspaceTab};
 use crate::ui::components::{
-    BadgeTone, ButtonVariant, ControlSize, ui_badge, ui_button, ui_icon_button, ui_input,
-    ui_separator,
+    BadgeTone, ButtonVariant, ControlSize, PillState, ui_badge, ui_button, ui_icon_button,
+    ui_input, ui_pill_toggle, ui_separator,
 };
 use crate::ui::icons::{IconId, icon_svg, ui_icon};
 use crate::ui::motion::MOTION_INSTANT_MS;
@@ -123,6 +125,14 @@ pub(crate) fn title_bar(store: AppStore) -> impl IntoElement {
                         .border_color(move || theme().border)
                         .hover(|s| s.bg(move || theme().accent))
                         .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
+                        .child(dynamic(move || {
+                            let icon = if store.is_local_workspace() {
+                                IconId::HardDrive
+                            } else {
+                                IconId::Globe
+                            };
+                            ui_icon(icon, palette_fn, icon_mode_fn, "foreground", || 13.0)
+                        }))
                         .child(
                             text(move || {
                                 let active_id = store.active_profile_id.get();
@@ -145,6 +155,79 @@ pub(crate) fn title_bar(store: AppStore) -> impl IntoElement {
                             "muted-foreground",
                             || 14.0,
                         )),
+                )
+                .child(
+                    button()
+                        .accessibility_label("Switch between Online and Local Media workspaces")
+                        .tooltip(
+                            tooltip()
+                                .placement(Placement::Bottom)
+                                .offset(Points(6.0))
+                                .delay(180.0)
+                                .px_2()
+                                .py_1()
+                                .rounded(move || theme().radius)
+                                .border_1()
+                                .border_color(move || theme().border)
+                                .bg(move || theme().popover)
+                                .shadow_md()
+                                .child(
+                                    text("Switch between Online and Local Media workspaces")
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(move || theme().popover_foreground),
+                                ),
+                        )
+                        .on_press(move || {
+                            store.profile_menu_open.set(false);
+                            store.tab_list_open.set(false);
+                            store.toggle_local_online_workspace();
+                        })
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .h(px(26.0))
+                        .px_2()
+                        .rounded(move || theme().radius)
+                        .bg(move || {
+                            if store.is_local_workspace() {
+                                theme().primary.opacity(0.14)
+                            } else {
+                                theme().secondary
+                            }
+                        })
+                        .border_1()
+                        .border_color(move || {
+                            if store.is_local_workspace() {
+                                theme().primary
+                            } else {
+                                theme().border
+                            }
+                        })
+                        .transition_colors()
+                        .duration(MOTION_INSTANT_MS)
+                        .hover(|s| s.bg(move || theme().accent))
+                        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
+                        .child(dynamic(move || {
+                            let icon = if store.is_local_workspace() {
+                                IconId::Globe
+                            } else {
+                                IconId::HardDrive
+                            };
+                            ui_icon(icon, palette_fn, icon_mode_fn, "foreground", || 13.0)
+                        }))
+                        .child(
+                            text(move || {
+                                if store.is_local_workspace() {
+                                    "Online"
+                                } else {
+                                    "Local"
+                                }
+                            })
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(move || theme().foreground),
+                        ),
                 ),
         )
         // 7-style Power Tab Strip
@@ -557,7 +640,7 @@ pub(crate) fn title_bar_popovers(store: AppStore) -> impl IntoElement {
                         .absolute()
                         .top(px(44.0))
                         .left(px(12.0))
-                        .w(px(280.0))
+                        .w(px(304.0))
                         .rounded_lg()
                         .border_1()
                         .border_color(move || theme().border)
@@ -605,6 +688,7 @@ pub(crate) fn title_bar_popovers(store: AppStore) -> impl IntoElement {
                                     .flex_row()
                                     .items_center()
                                     .justify_between()
+                                    .gap_2()
                                     .w_full()
                                     .px_2()
                                     .py_2()
@@ -619,6 +703,8 @@ pub(crate) fn title_bar_popovers(store: AppStore) -> impl IntoElement {
                                     .hover(|s| s.bg(move || theme().accent))
                                     .child(
                                         view()
+                                            .flex_1()
+                                            .min_w(px(0.0))
                                             .flex_row()
                                             .items_center()
                                             .gap_2()
@@ -633,14 +719,32 @@ pub(crate) fn title_bar_popovers(store: AppStore) -> impl IntoElement {
                                                 text(move || {
                                                     SharedString::from(prof_sig.get().name)
                                                 })
+                                                .flex_1()
+                                                .min_w(px(0.0))
                                                 .text_sm()
+                                                .number_of_lines(1u32)
                                                 .text_color(move || theme().popover_foreground),
                                             ),
                                     )
-                                    .child(when(
-                                        move || is_cur.get(),
-                                        || ui_badge("Active", BadgeTone::Primary),
-                                    ))
+                                    .child(
+                                        view()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_1()
+                                            .child(dynamic(move || {
+                                                if prof_sig.with(|p| p.is_local_media()) {
+                                                    ui_badge("Local", BadgeTone::Success)
+                                                        .into_element()
+                                                } else {
+                                                    ui_badge("Online", BadgeTone::Neutral)
+                                                        .into_element()
+                                                }
+                                            }))
+                                            .child(when(
+                                                move || is_cur.get(),
+                                                || ui_badge("Active", BadgeTone::Primary),
+                                            )),
+                                    )
                             },
                         ))
                         .child(when(
@@ -649,26 +753,90 @@ pub(crate) fn title_bar_popovers(store: AppStore) -> impl IntoElement {
                                     || store.parental_unlocked.get()
                             },
                             move || {
-                                view().gap_2().child(ui_separator()).child(
-                                    view()
-                                        .flex_row()
-                                        .items_center()
-                                        .gap_2()
-                                        .child(
-                                            ui_input(
-                                                store.new_profile_name,
-                                                "New workspace profile...".to_owned(),
-                                                move |_| store.create_profile(),
+                                view()
+                                    .gap_2()
+                                    .child(ui_separator())
+                                    .child(
+                                        view()
+                                            .flex_row()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_2()
+                                            .child(
+                                                text("New workspace")
+                                                    .text_xs()
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(move || theme().muted_foreground),
                                             )
-                                            .flex_1(),
-                                        )
-                                        .child(ui_button(
-                                            "Add",
-                                            ButtonVariant::Primary,
-                                            ControlSize::Sm,
-                                            move || store.create_profile(),
-                                        )),
-                                )
+                                            .child(
+                                                view()
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .gap_1()
+                                                    .child(ui_pill_toggle(
+                                                        "Online",
+                                                        move || {
+                                                            if store.new_profile_kind.get()
+                                                                == WorkspaceKind::Online
+                                                            {
+                                                                PillState::Selected
+                                                            } else {
+                                                                PillState::Inactive
+                                                            }
+                                                        },
+                                                        move || {
+                                                            store
+                                                                .new_profile_kind
+                                                                .set(WorkspaceKind::Online);
+                                                        },
+                                                    ))
+                                                    .child(ui_pill_toggle(
+                                                        "Local",
+                                                        move || {
+                                                            if store.new_profile_kind.get()
+                                                                == WorkspaceKind::LocalMedia
+                                                            {
+                                                                PillState::Selected
+                                                            } else {
+                                                                PillState::Inactive
+                                                            }
+                                                        },
+                                                        move || {
+                                                            store
+                                                                .new_profile_kind
+                                                                .set(WorkspaceKind::LocalMedia);
+                                                        },
+                                                    )),
+                                            ),
+                                    )
+                                    .child(
+                                        view()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                ui_input(
+                                                    store.new_profile_name,
+                                                    "New workspace profile...".to_owned(),
+                                                    move |_| {
+                                                        store.create_workspace_with_kind(
+                                                            store.new_profile_kind.get_untracked(),
+                                                        );
+                                                    },
+                                                )
+                                                .flex_1(),
+                                            )
+                                            .child(ui_button(
+                                                "Add",
+                                                ButtonVariant::Primary,
+                                                ControlSize::Sm,
+                                                move || {
+                                                    store.create_workspace_with_kind(
+                                                        store.new_profile_kind.get_untracked(),
+                                                    );
+                                                },
+                                            )),
+                                    )
                             },
                         )),
                 )

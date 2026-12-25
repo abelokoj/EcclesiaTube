@@ -312,6 +312,12 @@ enum ParsedLinkOutput {
     Search {
         query: String,
     },
+    LocalFile {
+        path: String,
+    },
+    ExternalMediaUrl {
+        url: String,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -568,6 +574,12 @@ fn cmd_parse_link(url: &str, json: bool) -> Result<String, String> {
         DeepLinkTarget::Search(query) => ParsedLinkOutput::Search {
             query: query.clone(),
         },
+        DeepLinkTarget::LocalFile(path) => ParsedLinkOutput::LocalFile {
+            path: path.display().to_string(),
+        },
+        DeepLinkTarget::ExternalMediaUrl(url) => {
+            ParsedLinkOutput::ExternalMediaUrl { url: url.clone() }
+        }
     };
     if json {
         return format_json(&out);

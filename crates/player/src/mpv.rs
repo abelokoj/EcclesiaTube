@@ -15,18 +15,22 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ecclesia_tube_core::{
-    AbLoopRange, AudioEnhancementSettings, AudioTrack, MediaQuality, MuteMode, PlaybackSnapshot,
-    PlaybackState, PlayerBackend, PlayerCapabilities, PlayerEngineKind, PlayerError,
-    StreamFormatMode, StreamManifest, VideoCodecPreference, VideoFilterSettings,
-    VideoTransformSettings,
+    AUDIO_EQ_BAND_FREQS_HZ, AbLoopRange, AudioEnhancementSettings, AudioEqualizerSettings,
+    AudioTrack, CaptionTrack, MediaQuality, MuteMode, PlaybackSnapshot, PlaybackState,
+    PlayerBackend, PlayerCapabilities, PlayerEngineKind, PlayerError, StreamFormatMode,
+    StreamManifest, SubtitleStyleSettings, VideoCodecPreference, VideoFilterSettings,
+    VideoQualityShaderSettings, VideoTransformSettings, VideoUpscalePreset,
 };
 use ecclesia_tube_packs::{
     BinarySearchPolicy, PackManager, RuntimeBinary, discover_binary_with_override,
 };
 use libloading::Library;
+use serde::Deserialize;
 
 use crate::PlayerCoordinatorError;
-use crate::telemetry::{PlayerTelemetry, select_media_streams_with_prefs};
+use crate::telemetry::{
+    PlayerTelemetry, bcp47_language_match_rank, select_media_streams_with_prefs,
+};
 
 /// Minimum `libmpv` client API version (`2.0` -> `(2 << 16)` = `0x0002_0000`).
 pub const MPV_API_VERSION_MIN: u64 = 2 << 16;
@@ -306,12 +310,14 @@ pub fn map_hue_deg_to_mpv(hue_deg: f32) -> i64 {
     ((safe / 180.0) * 100.0).round() as i64
 }
 
-/// Builds the comma-separated `libmpv` `vf` video filter chain for active transform and shader
-/// effects (`hflip`, Gaussian blur, grayscale blend, sepia matrix, color invert).
+/// Builds the comma-separated `libmpv` `vf` video filter chain combining geometric transforms
+/// (`hflip`, `vflip`), real-time color/tone filters (blur, grayscale, sepia, invert), and
+/// upscaling, sharpening, or debanding shader filters.
 #[must_use]
-pub fn build_mpv_video_filter_chain(
+pub fn build_mpv_video_filter_chain_with_shaders(
     filters: &VideoFilterSettings,
-    transform: &VideoTransformSettings,
+    transform: VideoTransformSettings,
+    shaders: &VideoQualityShaderSettings,
 ) -> String {
     let mut parts = Vec::new();
     if transform.flip_horizontal {
@@ -370,15 +376,62 @@ pub fn build_mpv_video_filter_chain(
             parts.push("lavfi=[negate]".to_owned());
         }
     }
+
+    let sharpen = if shaders.sharpen_amount.is_finite() {
+        shaders.sharpen_amount.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    match shaders.upscale_preset {
+        VideoUpscalePreset::Off => {
+            if sharpen >= 0.05 {
+                parts.push(format!("lavfi=[cas=strength={sharpen:.2}]"));
+            }
+        }
+        VideoUpscalePreset::CrispSharpen => {
+            let strength = (0.35 + sharpen * 0.45).clamp(0.0, 1.0);
+            parts.push(format!("lavfi=[cas=strength={strength:.2}]"));
+        }
+        VideoUpscalePreset::CinemaCas => {
+            let strength = (0.50 + sharpen * 0.40).clamp(0.0, 1.0);
+            parts.push(format!("lavfi=[cas=strength={strength:.2}]"));
+        }
+        VideoUpscalePreset::DebandSmooth => {
+            parts.push("lavfi=[gradfun=strength=1.2:radius=16]".to_owned());
+            if sharpen >= 0.05 {
+                parts.push(format!("lavfi=[cas=strength={sharpen:.2}]"));
+            }
+        }
+        VideoUpscalePreset::AnimeDetail => {
+            parts.push("lavfi=[unsharp=5:5:0.85:5:5:0.0]".to_owned());
+        }
+    }
+
     parts.join(",")
 }
 
-/// Builds the comma-separated `libmpv` `af` audio filter chain combining low-shelf bass boost,
-/// dynamic loudness normalization (`dynaudnorm`), anti-clipping limiter (`alimiter`), and
-/// optional silence removal (`silenceremove`).
+/// Builds the comma-separated `libmpv` `vf` video filter chain for active transform and shader
+/// effects (`hflip`, Gaussian blur, grayscale blend, sepia matrix, color invert).
 #[must_use]
-pub fn build_mpv_audio_filter_chain_full(
-    audio: &AudioEnhancementSettings,
+pub fn build_mpv_video_filter_chain(
+    filters: &VideoFilterSettings,
+    transform: &VideoTransformSettings,
+) -> String {
+    build_mpv_video_filter_chain_with_shaders(
+        filters,
+        *transform,
+        &VideoQualityShaderSettings::default(),
+    )
+}
+
+/// Builds the comma-separated `libmpv` `af` audio filter chain combining low-shelf bass boost,
+/// 10-band parametric equalizer, stereo-to-mono downmix, dynamic loudness normalization
+/// (`dynaudnorm`), optional silence removal (`silenceremove`), and anti-clipping limiter
+/// (`alimiter`).
+#[must_use]
+pub fn build_mpv_audio_filter_chain_with_eq(
+    audio: AudioEnhancementSettings,
+    equalizer: &AudioEqualizerSettings,
     loudness_norm: bool,
     skip_silence: bool,
 ) -> String {
@@ -390,6 +443,20 @@ pub fn build_mpv_audio_filter_chain_full(
     };
     if audio.boost_enabled && bass_db > 0.05 {
         parts.push(format!("lavfi=[lowshelf=f=120:g={bass_db:.1}]"));
+    }
+    if equalizer.enabled {
+        for (&freq_hz, &raw_db) in AUDIO_EQ_BAND_FREQS_HZ.iter().zip(&equalizer.bands_db) {
+            if !raw_db.is_finite() {
+                continue;
+            }
+            let db = raw_db.clamp(-12.0, 12.0);
+            if db.abs() >= 0.05 {
+                parts.push(format!("lavfi=[equalizer=f={freq_hz}:t=q:w=1.4:g={db:.1}]"));
+            }
+        }
+    }
+    if equalizer.mono_downmix {
+        parts.push("lavfi=[pan=mono|c0=0.5*c0+0.5*c1]".to_owned());
     }
     if loudness_norm {
         parts.push("dynaudnorm".to_owned());
@@ -404,6 +471,23 @@ pub fn build_mpv_audio_filter_chain_full(
         parts.push("lavfi=[alimiter=limit=0.95]".to_owned());
     }
     parts.join(",")
+}
+
+/// Builds the comma-separated `libmpv` `af` audio filter chain combining low-shelf bass boost,
+/// dynamic loudness normalization (`dynaudnorm`), anti-clipping limiter (`alimiter`), and
+/// optional silence removal (`silenceremove`).
+#[must_use]
+pub fn build_mpv_audio_filter_chain_full(
+    audio: &AudioEnhancementSettings,
+    loudness_norm: bool,
+    skip_silence: bool,
+) -> String {
+    build_mpv_audio_filter_chain_with_eq(
+        *audio,
+        &AudioEqualizerSettings::default(),
+        loudness_norm,
+        skip_silence,
+    )
 }
 
 /// Builds the comma-separated `libmpv` `af` audio filter chain combining low-shelf bass boost,
@@ -566,7 +650,7 @@ pub fn probe_libmpv(candidate: &Path) -> Result<PlayerEngineKind, PlayerCoordina
 ///
 /// # Errors
 /// Returns [`PlayerError::InvalidParameter`] if the path is missing or uses an unsupported format.
-fn validate_subtitle_extension(path: &Path) -> Result<(), PlayerError> {
+pub(crate) fn validate_subtitle_extension(path: &Path) -> Result<(), PlayerError> {
     let ext = path
         .extension()
         .and_then(|s| s.to_str())
@@ -582,6 +666,162 @@ fn validate_subtitle_extension(path: &Path) -> Result<(), PlayerError> {
             path.display()
         )))
     }
+}
+
+/// Joins non-empty custom `.glsl` shader paths with the platform-native `libmpv` list separator
+/// (`;` on Windows, `:` on Unix). Returns an empty string when no shaders are configured.
+pub(crate) fn format_glsl_shaders_list(shaders: &[String]) -> String {
+    const SEP: &str = if cfg!(windows) { ";" } else { ":" };
+    shaders
+        .iter()
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .collect::<Vec<_>>()
+        .join(SEP)
+}
+
+/// Converts a `#RRGGBB` hex color and `0..=100` opacity percentage into `libmpv`'s `#AARRGGBB`
+/// format (`FF` = opaque, `00` = transparent), defaulting safely to `FFFFFF` if the hex color is
+/// malformed.
+#[must_use]
+pub fn format_mpv_argb_hex(hex_rrggbb: &str, opacity_percent: u8) -> String {
+    let clamped_pct = u16::from(opacity_percent.min(100));
+    let alpha = ((clamped_pct * 255 + 50) / 100) as u8;
+    let trimmed = hex_rrggbb.trim();
+    let hex = trimmed.strip_prefix('#').unwrap_or(trimmed);
+    let rgb = if hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        hex.to_ascii_uppercase()
+    } else if hex.len() == 8 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        hex[2..].to_ascii_uppercase()
+    } else {
+        "FFFFFF".to_owned()
+    };
+    format!("#{alpha:02X}{rgb}")
+}
+
+/// Normalizes a `#RRGGBB` or `#AARRGGBB` hex color string for `libmpv` subtitle properties,
+/// falling back to `fallback` when the input is malformed.
+pub(crate) fn normalize_mpv_hex_color(raw: &str, fallback: &str) -> String {
+    let trimmed = raw.trim();
+    let hex = trimmed.strip_prefix('#').unwrap_or(trimmed);
+    if (hex.len() == 6 || hex.len() == 8) && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        format!("#{}", hex.to_ascii_uppercase())
+    } else {
+        fallback.to_owned()
+    }
+}
+
+/// Deserialized `libmpv` `track-list` entry used to resolve primary and secondary subtitle IDs.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub(crate) struct MpvTrackEntry {
+    #[serde(default)]
+    pub(crate) id: i64,
+    #[serde(rename = "type", default)]
+    pub(crate) track_type: String,
+    #[serde(default)]
+    pub(crate) lang: Option<String>,
+    #[serde(default)]
+    pub(crate) title: Option<String>,
+    #[serde(rename = "external-filename", default)]
+    pub(crate) external_filename: Option<String>,
+}
+
+/// Resolves the best matching `libmpv` subtitle track ID (`"1"`, `"2"`, ...) for `language_code`
+/// across live `track-list` entries and manifest/sidecar [`CaptionTrack`] metadata.
+pub(crate) fn find_matching_sub_track_id(
+    tracks: &[MpvTrackEntry],
+    captions: &[CaptionTrack],
+    language_code: &str,
+) -> Option<String> {
+    let code = language_code.trim();
+    if code.is_empty() {
+        return None;
+    }
+    if let Ok(numeric_id) = code.parse::<u64>()
+        && numeric_id > 0
+    {
+        return Some(numeric_id.to_string());
+    }
+
+    let sub_tracks: Vec<&MpvTrackEntry> = tracks
+        .iter()
+        .filter(|t| t.track_type == "sub" && t.id > 0)
+        .collect();
+
+    if let Some(track) = sub_tracks
+        .iter()
+        .enumerate()
+        .filter_map(|(pos, t)| {
+            let rank = t
+                .lang
+                .as_deref()
+                .map_or(0, |lang| bcp47_language_match_rank(lang, code));
+            (rank > 0).then_some((rank, std::cmp::Reverse(pos), *t))
+        })
+        .max_by_key(|(rank, rev_pos, _)| (*rank, *rev_pos))
+        .map(|(_, _, track)| track)
+    {
+        return Some(track.id.to_string());
+    }
+
+    if let Some(track) = sub_tracks.iter().find(|t| {
+        t.title
+            .as_deref()
+            .is_some_and(|title| title.trim().eq_ignore_ascii_case(code))
+    }) {
+        return Some(track.id.to_string());
+    }
+
+    if let Some((idx, cap)) = captions
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, c)| {
+            let rank = bcp47_language_match_rank(&c.language_code, code);
+            (rank > 0).then_some((rank, std::cmp::Reverse(idx), idx, c))
+        })
+        .max_by_key(|(rank, rev_idx, _, _)| (*rank, *rev_idx))
+        .map(|(_, _, idx, cap)| (idx, cap))
+    {
+        if let Some(track) = sub_tracks.iter().find(|t| {
+            t.external_filename.as_deref().is_some_and(|f| f == cap.url)
+                || t.title
+                    .as_deref()
+                    .is_some_and(|title| title.eq_ignore_ascii_case(&cap.label))
+        }) {
+            return Some(track.id.to_string());
+        }
+        return Some((idx + 1).to_string());
+    }
+
+    None
+}
+
+/// Identifies the newly added subtitle track ID after invoking `sub-add`.
+pub(crate) fn find_newly_added_sub_track_id(
+    before_ids: &[i64],
+    after_tracks: &[MpvTrackEntry],
+    source: &str,
+) -> Option<i64> {
+    if let Some(track) = after_tracks
+        .iter()
+        .rev()
+        .find(|t| t.track_type == "sub" && t.id > 0 && !before_ids.contains(&t.id))
+    {
+        return Some(track.id);
+    }
+    if let Some(track) = after_tracks.iter().rev().find(|t| {
+        t.track_type == "sub"
+            && t.id > 0
+            && t.external_filename.as_deref().is_some_and(|f| f == source)
+    }) {
+        return Some(track.id);
+    }
+    after_tracks
+        .iter()
+        .filter(|t| t.track_type == "sub" && t.id > 0)
+        .map(|t| t.id)
+        .max()
 }
 
 /// Formats `http-header-fields` in libmpv's comma-separated list syntax.
@@ -611,7 +851,10 @@ pub struct MpvBackend {
     ab_loop_repeat_count: Option<u32>,
     video_filters: VideoFilterSettings,
     video_transform: VideoTransformSettings,
+    video_shaders: VideoQualityShaderSettings,
     audio_enhancement: AudioEnhancementSettings,
+    equalizer: AudioEqualizerSettings,
+    subtitle_style: SubtitleStyleSettings,
     preferred_audio_lang: Option<String>,
     pending_captions_attach: bool,
 }
@@ -683,7 +926,10 @@ impl MpvBackend {
                 ab_loop_repeat_count: None,
                 video_filters: VideoFilterSettings::default(),
                 video_transform: VideoTransformSettings::default(),
+                video_shaders: VideoQualityShaderSettings::default(),
                 audio_enhancement: AudioEnhancementSettings::default(),
+                equalizer: AudioEqualizerSettings::default(),
+                subtitle_style: SubtitleStyleSettings::default(),
                 preferred_audio_lang: None,
                 pending_captions_attach: false,
             };
@@ -702,15 +948,20 @@ impl MpvBackend {
                 ("terminal", "no"),
                 ("osc", "no"),
                 ("osd-level", "0"),
+                ("video-sync", "audio"),
+                ("autosync", "30"),
+                ("mc", "0.1"),
+                ("initial-audio-sync", "yes"),
                 ("hr-seek", "no"),
+                ("hr-seek-demuxer-offset", "0.25"),
                 ("demuxer-seekable-cache", "yes"),
                 ("cache", "yes"),
                 ("cache-secs", "120"),
                 ("cache-pause-initial", "no"),
                 ("cache-pause-wait", "0.25"),
-                ("demuxer-readahead-secs", "30"),
-                ("demuxer-max-bytes", "96MiB"),
-                ("demuxer-max-back-bytes", "32MiB"),
+                ("demuxer-readahead-secs", "45"),
+                ("demuxer-max-bytes", "256MiB"),
+                ("demuxer-max-back-bytes", "64MiB"),
                 ("audio-stream-silence", "yes"),
                 (
                     "demuxer-lavf-o",
@@ -718,6 +969,7 @@ impl MpvBackend {
                 ),
                 ("sws-scaler", "bilinear"),
                 ("vd-lavc-threads", "0"),
+                ("vd-lavc-fast", "yes"),
                 ("ytdl", "no"),
                 ("volume-max", "1000"),
                 (
@@ -730,8 +982,12 @@ impl MpvBackend {
                     log::debug!("libmpv option `{k}={v}` skipped: {err}");
                 }
             }
-            let initial_af =
-                build_mpv_audio_filter_chain(&backend.audio_enhancement, backend.loudness_norm);
+            let initial_af = build_mpv_audio_filter_chain_with_eq(
+                backend.audio_enhancement,
+                &backend.equalizer,
+                backend.loudness_norm,
+                false,
+            );
             if !initial_af.is_empty()
                 && let Err(err) = backend.set_option("af", &initial_af)
             {
@@ -798,12 +1054,17 @@ impl MpvBackend {
     }
 
     /// Enables or disables real-time dynamic audio loudness normalization (`af=dynaudnorm`),
-    /// preserving any active bass boost or limiter filters.
+    /// preserving any active bass boost, equalizer, mono downmix, or limiter filters.
     ///
     /// # Errors
     /// Returns [`PlayerError::Internal`] if `libmpv` rejects the filter update.
     pub fn set_loudness_normalization(&mut self, enabled: bool) -> Result<(), PlayerError> {
-        let af = build_mpv_audio_filter_chain(&self.audio_enhancement, enabled);
+        let af = build_mpv_audio_filter_chain_with_eq(
+            self.audio_enhancement,
+            &self.equalizer,
+            enabled,
+            false,
+        );
         self.set_property_string("af", &af)?;
         self.loudness_norm = enabled;
         Ok(())
@@ -847,6 +1108,24 @@ impl MpvBackend {
     #[must_use]
     pub const fn audio_enhancement(&self) -> AudioEnhancementSettings {
         self.audio_enhancement
+    }
+
+    /// Returns the currently applied 10-band equalizer and mono downmix configuration.
+    #[must_use]
+    pub const fn audio_equalizer(&self) -> AudioEqualizerSettings {
+        self.equalizer
+    }
+
+    /// Returns the currently applied HDR tone-mapping, debanding, and shader configuration.
+    #[must_use]
+    pub fn video_quality_shaders(&self) -> &VideoQualityShaderSettings {
+        &self.video_shaders
+    }
+
+    /// Returns the currently applied Subtitle Studio style configuration.
+    #[must_use]
+    pub fn subtitle_style(&self) -> &SubtitleStyleSettings {
+        &self.subtitle_style
     }
 
     /// Configures an inclusive A-B repeat loop with an optional finite repeat count (`None` =
@@ -912,7 +1191,11 @@ impl MpvBackend {
             self.set_property_i64("saturation", 0)?;
             self.set_property_i64("hue", 0)?;
         }
-        let vf = build_mpv_video_filter_chain(filters, &self.video_transform);
+        let vf = build_mpv_video_filter_chain_with_shaders(
+            filters,
+            self.video_transform,
+            &self.video_shaders,
+        );
         self.set_property_string("vf", &vf)?;
         self.video_filters = filters.clone();
         Ok(())
@@ -929,14 +1212,52 @@ impl MpvBackend {
     ) -> Result<(), PlayerError> {
         let deg_str = transform.rotation.degrees().to_string();
         self.set_property_string("video-rotate", &deg_str)?;
-        let vf = build_mpv_video_filter_chain(&self.video_filters, transform);
+        let vf = build_mpv_video_filter_chain_with_shaders(
+            &self.video_filters,
+            *transform,
+            &self.video_shaders,
+        );
         self.set_property_string("vf", &vf)?;
         self.video_transform = *transform;
         Ok(())
     }
 
+    /// Applies HDR tone-mapping, debanding, ICC profile, optional custom GLSL shaders, and
+    /// upscaling/sharpening filters without clobbering active color filters or transforms.
+    ///
+    /// # Errors
+    /// Returns [`PlayerError::Internal`] if `libmpv` rejects the combined `vf` filter chain.
+    pub fn set_video_quality_shaders(
+        &mut self,
+        shaders: &VideoQualityShaderSettings,
+    ) -> Result<(), PlayerError> {
+        let _ = self.set_property_string("tone-mapping", shaders.hdr_tone_mapping.mpv_value());
+        let _ =
+            self.set_property_string("deband", if shaders.deband_enabled { "yes" } else { "no" });
+        let _ = self.set_property_string(
+            "icc-profile-auto",
+            if shaders.icc_profile_auto {
+                "yes"
+            } else {
+                "no"
+            },
+        );
+        let glsl = format_glsl_shaders_list(&shaders.custom_glsl_shaders);
+        let _ = self.set_property_string("glsl-shaders", &glsl);
+
+        let vf = build_mpv_video_filter_chain_with_shaders(
+            &self.video_filters,
+            self.video_transform,
+            shaders,
+        );
+        self.set_property_string("vf", &vf)?;
+        self.video_shaders = shaders.clone();
+        Ok(())
+    }
+
     /// Applies volume boost (`1.0x..=10.0x`), low-shelf bass boost (`0..=12 dB`), and limiter
-    /// settings to the running `libmpv` audio pipeline.
+    /// settings to the running `libmpv` audio pipeline without clobbering equalizer or loudness
+    /// filters.
     ///
     /// # Errors
     /// Returns [`PlayerError::Internal`] if `libmpv` rejects the filter or volume update.
@@ -944,7 +1265,12 @@ impl MpvBackend {
         &mut self,
         audio: &AudioEnhancementSettings,
     ) -> Result<(), PlayerError> {
-        let af = build_mpv_audio_filter_chain(audio, self.loudness_norm);
+        let af = build_mpv_audio_filter_chain_with_eq(
+            *audio,
+            &self.equalizer,
+            self.loudness_norm,
+            false,
+        );
         self.set_property_string("af", &af)?;
 
         let boost = if audio.boost_enabled && audio.volume_boost.is_finite() {
@@ -956,6 +1282,26 @@ impl MpvBackend {
         self.set_property_f64("volume", f64::from(effective) * 100.0)?;
         self.audio_enhancement = *audio;
         self.snapshot.volume = effective;
+        Ok(())
+    }
+
+    /// Applies 10-band parametric equalizer and stereo-to-mono downmix settings while composing
+    /// with active bass boost, loudness normalization, and limiter filters.
+    ///
+    /// # Errors
+    /// Returns [`PlayerError::Internal`] if `libmpv` rejects the filter update.
+    pub fn set_audio_equalizer(
+        &mut self,
+        equalizer: &AudioEqualizerSettings,
+    ) -> Result<(), PlayerError> {
+        let af = build_mpv_audio_filter_chain_with_eq(
+            self.audio_enhancement,
+            equalizer,
+            self.loudness_norm,
+            false,
+        );
+        self.set_property_string("af", &af)?;
+        self.equalizer = *equalizer;
         Ok(())
     }
 
@@ -1007,6 +1353,246 @@ impl MpvBackend {
         self.run_command(&["sub-add", path_str, "select"])
     }
 
+    /// Selects or disables the simultaneous secondary subtitle track (`secondary-sid`) by BCP-47
+    /// language code (`None` or empty clears `secondary-sid`).
+    ///
+    /// # Errors
+    /// Returns [`PlayerError::Internal`] if `libmpv` rejects the property update.
+    pub fn select_secondary_caption(&self, language_code: Option<&str>) -> Result<(), PlayerError> {
+        let Some(code) = language_code.map(str::trim).filter(|c| !c.is_empty()) else {
+            let _ = self.set_property_flag("secondary-sub-visibility", false);
+            return self.set_property_string("secondary-sid", "no");
+        };
+        let _ = self.set_property_flag("secondary-sub-visibility", true);
+        let tracks = self.query_tracks();
+        let captions = self
+            .current_manifest
+            .as_ref()
+            .map_or(&[][..], |m| m.captions.as_slice());
+        if let Some(sid) = find_matching_sub_track_id(&tracks, captions, code) {
+            return self.set_property_string("secondary-sid", &sid);
+        }
+        self.set_property_string("secondary-sid", "auto")
+    }
+
+    /// Loads a subtitle URL via `sub-add <url> auto <title>` and selects the newly added track as
+    /// `secondary-sid` with `secondary-sub-visibility=yes`.
+    ///
+    /// # Errors
+    /// Returns [`PlayerError::InvalidParameter`] if `url` is empty, or [`PlayerError::Internal`]
+    /// if `libmpv` rejects the command or property update.
+    pub fn load_secondary_subtitle_url(
+        &self,
+        url: &str,
+        title: Option<&str>,
+    ) -> Result<(), PlayerError> {
+        let trimmed_url = url.trim();
+        if trimmed_url.is_empty() {
+            return Err(PlayerError::InvalidParameter(
+                "secondary subtitle URL must not be empty".to_owned(),
+            ));
+        }
+        let before_ids: Vec<i64> = self
+            .query_tracks()
+            .into_iter()
+            .filter(|t| t.track_type == "sub")
+            .map(|t| t.id)
+            .collect();
+        match title.map(str::trim).filter(|t| !t.is_empty()) {
+            Some(label) => self.run_command(&["sub-add", trimmed_url, "auto", label])?,
+            None => self.run_command(&["sub-add", trimmed_url, "auto"])?,
+        }
+        let after_tracks = self.query_tracks();
+        let _ = self.set_property_flag("secondary-sub-visibility", true);
+        if let Some(new_id) = find_newly_added_sub_track_id(&before_ids, &after_tracks, trimmed_url)
+        {
+            self.set_property_string("secondary-sid", &new_id.to_string())
+        } else {
+            self.set_property_string("secondary-sid", "auto")
+        }
+    }
+
+    /// Validates and loads a local subtitle file on disk as either the primary (`sid`) or
+    /// secondary (`secondary-sid`) subtitle track.
+    ///
+    /// # Errors
+    /// Returns [`PlayerError::InvalidParameter`] if `path` is missing, unsupported, or non-UTF-8,
+    /// or [`PlayerError::Internal`] if `libmpv` fails to load or select the track.
+    pub fn add_external_subtitle_file(
+        &self,
+        path: &Path,
+        as_secondary: bool,
+    ) -> Result<(), PlayerError> {
+        if !path.is_file() {
+            return Err(PlayerError::InvalidParameter(format!(
+                "subtitle file not found: {}",
+                path.display()
+            )));
+        }
+        validate_subtitle_extension(path)?;
+        let Some(path_str) = path.to_str() else {
+            return Err(PlayerError::InvalidParameter(
+                "subtitle path must be valid UTF-8".to_owned(),
+            ));
+        };
+        if !as_secondary {
+            let _ = self.set_property_flag("sub-visibility", true);
+            return self.run_command(&["sub-add", path_str, "select"]);
+        }
+        let before_ids: Vec<i64> = self
+            .query_tracks()
+            .into_iter()
+            .filter(|t| t.track_type == "sub")
+            .map(|t| t.id)
+            .collect();
+        match path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(label) => self.run_command(&["sub-add", path_str, "auto", label])?,
+            None => self.run_command(&["sub-add", path_str, "auto"])?,
+        }
+        let after_tracks = self.query_tracks();
+        let _ = self.set_property_flag("secondary-sub-visibility", true);
+        if let Some(new_id) = find_newly_added_sub_track_id(&before_ids, &after_tracks, path_str) {
+            self.set_property_string("secondary-sid", &new_id.to_string())
+        } else {
+            self.set_property_string("secondary-sid", "auto")
+        }
+    }
+
+    /// Adjusts live subtitle timing delay in milliseconds (`-10000..=10000` ms) via `sub-delay`.
+    ///
+    /// # Errors
+    /// Returns [`PlayerError::Internal`] if `libmpv` rejects the property update.
+    pub fn set_subtitle_delay_ms(&self, delay_ms: i32) -> Result<(), PlayerError> {
+        let clamped = delay_ms.clamp(-10_000, 10_000);
+        self.set_property_f64("sub-delay", f64::from(clamped) / 1000.0)
+    }
+
+    /// Applies full Subtitle Studio styling (`sub-font`, `sub-color`, `sub-border-size`,
+    /// `sub-pos`, `sub-scale`, and `sub-back-color`).
+    ///
+    /// # Errors
+    /// Returns [`PlayerError::Internal`] if `libmpv` rejects core subtitle styling updates.
+    pub fn set_caption_style_full(
+        &self,
+        font_family: Option<&str>,
+        color_hex: &str,
+        border_size: f32,
+        pos_percent: u8,
+        scale_percent: u16,
+        background_opacity: u8,
+    ) -> Result<(), PlayerError> {
+        let font = font_family
+            .map(str::trim)
+            .filter(|f| !f.is_empty())
+            .unwrap_or("sans-serif");
+        let color = normalize_mpv_hex_color(color_hex, "#FFFFFF");
+        let border = if border_size.is_finite() {
+            border_size.clamp(0.0, 6.0)
+        } else {
+            2.5
+        };
+        let pos = pos_percent.min(100);
+        let scale = scale_percent.clamp(50, 300);
+        let alpha = f32::from(background_opacity.min(100)) / 100.0;
+
+        let _ = self.set_property_string("sub-font", font);
+        let _ = self.set_property_string("sub-color", &color);
+        let _ = self.set_property_f64("sub-border-size", f64::from(border));
+        let _ = self.set_property_i64("sub-pos", i64::from(pos));
+        let _ = self.set_property_f64("sub-scale", f64::from(scale) / 100.0);
+        let _ = self.set_property_string("sub-back-color", &format!("0.0/0.0/0.0/{alpha:.3}"));
+        Ok(())
+    }
+
+    /// Persists and applies the complete [`SubtitleStyleSettings`] Subtitle Studio configuration
+    /// plus `scale_percent` (`50..=300`) live to `libmpv` best-effort so older builds gracefully
+    /// skip unsupported properties.
+    ///
+    /// # Errors
+    /// Returns [`PlayerError`] if an internal error occurs.
+    pub fn set_subtitle_style(
+        &mut self,
+        style: &SubtitleStyleSettings,
+        scale_percent: u16,
+    ) -> Result<(), PlayerError> {
+        let font = style
+            .font_family
+            .as_deref()
+            .map(str::trim)
+            .filter(|f| !f.is_empty())
+            .unwrap_or("");
+        let font_size = style.font_size.clamp(16, 96);
+        let scale = scale_percent.clamp(50, 300);
+        let text_color = format_mpv_argb_hex(&style.text_color_hex, style.text_opacity);
+        let border_size = clamp_finite_f32(style.border_size, 0.0, 8.0, 2.4);
+        let border_color = format_mpv_argb_hex(&style.border_color_hex, style.border_opacity);
+        let shadow_offset = clamp_finite_f32(style.shadow_offset, 0.0, 8.0, 1.8);
+        let shadow_color = format_mpv_argb_hex(&style.shadow_color_hex, style.shadow_opacity);
+        let blur = clamp_finite_f32(style.blur, 0.0, 10.0, 0.3);
+        let back_color = format_mpv_argb_hex(&style.background_color_hex, style.background_opacity);
+        let spacing = clamp_finite_f32(style.letter_spacing, -2.0, 10.0, 0.0);
+        let pos = style.vertical_pos_percent.min(100);
+        let sec_pos = style.secondary_pos_percent.min(100);
+        let sec_delay = style.secondary_delay_ms.clamp(-10_000, 10_000);
+        let margin_x = style.margin_x.min(150);
+        let margin_y = style.margin_y.min(150);
+
+        let _ = self.set_property_string("sub-font", font);
+        let _ = self.set_property_i64("sub-font-size", i64::from(font_size));
+        let _ = self.set_property_f64("sub-scale", f64::from(scale) / 100.0);
+        let _ = self.set_property_string("sub-bold", if style.bold { "yes" } else { "no" });
+        let _ = self.set_property_string("sub-italic", if style.italic { "yes" } else { "no" });
+        let _ = self.set_property_string("sub-color", &text_color);
+        let _ = self.set_property_string("sub-border-style", style.border_style.mpv_value());
+        let _ = self.set_property_f64("sub-border-size", f64::from(border_size));
+        let _ = self.set_property_string("sub-border-color", &border_color);
+        let _ = self.set_property_f64("sub-shadow-offset", f64::from(shadow_offset));
+        let _ = self.set_property_string("sub-shadow-color", &shadow_color);
+        let _ = self.set_property_f64("sub-blur", f64::from(blur));
+        let _ = self.set_property_string("sub-back-color", &back_color);
+        let _ = self.set_property_f64("sub-spacing", f64::from(spacing));
+        let _ = self.set_property_string("sub-align-x", style.align_x.mpv_value());
+        let _ = self.set_property_string("sub-align-y", style.align_y.mpv_value());
+        let _ = self.set_property_i64("sub-pos", i64::from(pos));
+        let _ = self.set_property_i64("secondary-sub-pos", i64::from(sec_pos));
+        let _ = self.set_property_f64("secondary-sub-delay", f64::from(sec_delay) / 1000.0);
+        let _ = self.set_property_i64("sub-margin-x", i64::from(margin_x));
+        let _ = self.set_property_i64("sub-margin-y", i64::from(margin_y));
+        let _ = self.set_property_string(
+            "sub-use-margins",
+            if style.use_margins { "yes" } else { "no" },
+        );
+        let _ = self.set_property_string("sub-ass-override", style.ass_override.mpv_value());
+        let _ = self.set_property_string(
+            "sub-fix-timing",
+            if style.fix_timing { "yes" } else { "no" },
+        );
+
+        self.subtitle_style = style.clone();
+        Ok(())
+    }
+
+    /// Advances playback forward by exactly one decoded video frame (`frame-step`).
+    ///
+    /// # Errors
+    /// Returns [`PlayerError::Internal`] if `libmpv` rejects the command.
+    pub fn frame_step(&self) -> Result<(), PlayerError> {
+        self.run_command(&["frame-step"])
+    }
+
+    /// Steps playback backward by exactly one decoded video frame (`frame-back-step`).
+    ///
+    /// # Errors
+    /// Returns [`PlayerError::Internal`] if `libmpv` rejects the command.
+    pub fn frame_back_step(&self) -> Result<(), PlayerError> {
+        self.run_command(&["frame-back-step"])
+    }
+
     /// Captures the current video frame (including rendered subtitles) to `output_path`.
     ///
     /// # Errors
@@ -1056,12 +1642,22 @@ impl MpvBackend {
                         self.pending_captions_attach = false;
                         if let Some(manifest) = &self.current_manifest {
                             for caption in &manifest.captions {
-                                let _ = self.run_command(&[
-                                    "sub-add",
-                                    &caption.url,
-                                    "auto",
-                                    &caption.label,
-                                ]);
+                                if caption.language_code.trim().is_empty() {
+                                    let _ = self.run_command(&[
+                                        "sub-add",
+                                        &caption.url,
+                                        "auto",
+                                        &caption.label,
+                                    ]);
+                                } else {
+                                    let _ = self.run_command(&[
+                                        "sub-add",
+                                        &caption.url,
+                                        "auto",
+                                        &caption.label,
+                                        &caption.language_code,
+                                    ]);
+                                }
                             }
                         }
                     }
@@ -1330,6 +1926,37 @@ impl MpvBackend {
         (rc >= 0).then_some(out != 0)
     }
 
+    fn query_tracks(&self) -> Vec<MpvTrackEntry> {
+        if let Some(json) = self.get_property_string("track-list")
+            && let Ok(entries) = serde_json::from_str::<Vec<MpvTrackEntry>>(&json)
+        {
+            return entries;
+        }
+        let count = self.get_property_i64("track-list/count").unwrap_or(0);
+        let mut out = Vec::new();
+        for idx in 0..count.clamp(0, 128) {
+            let Some(track_type) = self.get_property_string(&format!("track-list/{idx}/type"))
+            else {
+                continue;
+            };
+            let id = self
+                .get_property_i64(&format!("track-list/{idx}/id"))
+                .unwrap_or(0);
+            let lang = self.get_property_string(&format!("track-list/{idx}/lang"));
+            let title = self.get_property_string(&format!("track-list/{idx}/title"));
+            let external_filename =
+                self.get_property_string(&format!("track-list/{idx}/external-filename"));
+            out.push(MpvTrackEntry {
+                id,
+                track_type,
+                lang,
+                title,
+                external_filename,
+            });
+        }
+        out
+    }
+
     fn run_command(&self, args: &[&str]) -> Result<(), PlayerError> {
         let cstrings: Result<Vec<CString>, PlayerError> =
             args.iter().map(|a| to_cstring(a)).collect();
@@ -1529,6 +2156,14 @@ impl PlayerBackend for MpvBackend {
     }
 }
 
+fn clamp_finite_f32(val: f32, min: f32, max: f32, fallback: f32) -> f32 {
+    if val.is_finite() {
+        val.clamp(min, max)
+    } else {
+        fallback
+    }
+}
+
 pub(crate) fn to_cstring(s: &str) -> Result<CString, PlayerError> {
     CString::new(s).map_err(|_| {
         PlayerError::InvalidParameter("mpv string argument must not contain NUL bytes".to_owned())
@@ -1547,7 +2182,7 @@ pub(crate) fn check_mpv_rc(rc: c_int, op: &str) -> Result<(), PlayerError> {
 
 #[cfg(test)]
 mod tests {
-    use ecclesia_tube_core::{VideoFilterPreset, VideoRotation};
+    use ecclesia_tube_core::{AudioEqPreset, HdrToneMappingMode, VideoFilterPreset, VideoRotation};
 
     use super::*;
 
@@ -1633,5 +2268,251 @@ mod tests {
             err,
             Err(PlayerCoordinatorError::LibmpvLoad { .. })
         ));
+    }
+
+    #[test]
+    fn builds_ten_band_eq_and_mono_downmix_audio_filter_chain() {
+        let eq = AudioEqualizerSettings {
+            enabled: true,
+            preset: AudioEqPreset::Custom,
+            bands_db: [-15.0, 0.0, 0.04, 2.5, 0.0, -3.2, 0.0, 14.0, f32::NAN, -0.1],
+            mono_downmix: true,
+        };
+        let audio = AudioEnhancementSettings {
+            boost_enabled: true,
+            volume_boost: 2.0,
+            bass_boost_db: 4.0,
+            compressor_limiter: true,
+        };
+
+        let af = build_mpv_audio_filter_chain_with_eq(audio, &eq, true, true);
+        assert!(af.contains("lavfi=[lowshelf=f=120:g=4.0]"));
+        assert!(af.contains("lavfi=[equalizer=f=32:t=q:w=1.4:g=-12.0]"));
+        assert!(!af.contains("equalizer=f=64:"));
+        assert!(!af.contains("equalizer=f=125:"));
+        assert!(af.contains("lavfi=[equalizer=f=250:t=q:w=1.4:g=2.5]"));
+        assert!(af.contains("lavfi=[equalizer=f=1000:t=q:w=1.4:g=-3.2]"));
+        assert!(af.contains("lavfi=[equalizer=f=4000:t=q:w=1.4:g=12.0]"));
+        assert!(!af.contains("equalizer=f=8000:"));
+        assert!(af.contains("lavfi=[equalizer=f=16000:t=q:w=1.4:g=-0.1]"));
+        assert!(af.contains("lavfi=[pan=mono|c0=0.5*c0+0.5*c1]"));
+        assert!(af.contains("dynaudnorm"));
+        assert!(af.contains("silenceremove="));
+        assert!(af.contains("lavfi=[alimiter=limit=0.95]"));
+
+        // Mono downmix works independently even when EQ bands are disabled.
+        let mono_only = AudioEqualizerSettings {
+            enabled: false,
+            preset: AudioEqPreset::VoiceClarity,
+            bands_db: AudioEqPreset::VoiceClarity.bands_db(),
+            mono_downmix: true,
+        };
+        let af_mono = build_mpv_audio_filter_chain_with_eq(
+            AudioEnhancementSettings::default(),
+            &mono_only,
+            false,
+            false,
+        );
+        assert_eq!(af_mono, "lavfi=[pan=mono|c0=0.5*c0+0.5*c1]");
+
+        // Full preset emits every non-zero band from ISO frequencies.
+        let sermon_eq = AudioEqualizerSettings::from_preset(AudioEqPreset::SermonWarmth);
+        let af_sermon = build_mpv_audio_filter_chain_with_eq(
+            AudioEnhancementSettings::default(),
+            &sermon_eq,
+            false,
+            false,
+        );
+        assert!(af_sermon.contains("equalizer=f=32:t=q:w=1.4:g=-2.0"));
+        assert!(af_sermon.contains("equalizer=f=2000:t=q:w=1.4:g=3.5"));
+        assert!(!af_sermon.contains("pan=mono"));
+    }
+
+    #[test]
+    fn builds_video_shader_filter_chains_and_maps_hdr_tone_modes() {
+        let base_filters = VideoFilterSettings::default();
+        let base_transform = VideoTransformSettings::default();
+
+        // Off with negligible sharpen emits empty chain.
+        let off_zero = VideoQualityShaderSettings {
+            upscale_preset: VideoUpscalePreset::Off,
+            sharpen_amount: 0.04,
+            ..VideoQualityShaderSettings::default()
+        };
+        assert!(
+            build_mpv_video_filter_chain_with_shaders(&base_filters, base_transform, &off_zero)
+                .is_empty()
+        );
+
+        // Off with explicit sharpen emits CAS filter.
+        let off_sharpen = VideoQualityShaderSettings {
+            upscale_preset: VideoUpscalePreset::Off,
+            sharpen_amount: 0.40,
+            ..VideoQualityShaderSettings::default()
+        };
+        assert_eq!(
+            build_mpv_video_filter_chain_with_shaders(&base_filters, base_transform, &off_sharpen),
+            "lavfi=[cas=strength=0.40]"
+        );
+
+        // CrispSharpen scales 0.35 + sharpen*0.45.
+        let crisp_base = VideoQualityShaderSettings {
+            upscale_preset: VideoUpscalePreset::CrispSharpen,
+            sharpen_amount: 0.0,
+            ..VideoQualityShaderSettings::default()
+        };
+        assert_eq!(
+            build_mpv_video_filter_chain_with_shaders(&base_filters, base_transform, &crisp_base),
+            "lavfi=[cas=strength=0.35]"
+        );
+        let crisp_max = VideoQualityShaderSettings {
+            upscale_preset: VideoUpscalePreset::CrispSharpen,
+            sharpen_amount: 1.0,
+            ..VideoQualityShaderSettings::default()
+        };
+        assert_eq!(
+            build_mpv_video_filter_chain_with_shaders(&base_filters, base_transform, &crisp_max),
+            "lavfi=[cas=strength=0.80]"
+        );
+
+        // CinemaCas scales 0.50 + sharpen*0.40 and composes with transforms/filters.
+        let cinema = VideoQualityShaderSettings {
+            upscale_preset: VideoUpscalePreset::CinemaCas,
+            sharpen_amount: 1.0,
+            ..VideoQualityShaderSettings::default()
+        };
+        let flipped = VideoTransformSettings {
+            flip_horizontal: true,
+            ..VideoTransformSettings::default()
+        };
+        assert_eq!(
+            build_mpv_video_filter_chain_with_shaders(&base_filters, flipped, &cinema),
+            "hflip,lavfi=[cas=strength=0.90]"
+        );
+
+        // DebandSmooth emits gradfun plus optional CAS when sharpen >= 0.05.
+        let deband_only = VideoQualityShaderSettings {
+            upscale_preset: VideoUpscalePreset::DebandSmooth,
+            sharpen_amount: 0.0,
+            ..VideoQualityShaderSettings::default()
+        };
+        assert_eq!(
+            build_mpv_video_filter_chain_with_shaders(&base_filters, base_transform, &deband_only),
+            "lavfi=[gradfun=strength=1.2:radius=16]"
+        );
+        let deband_plus_cas = VideoQualityShaderSettings {
+            upscale_preset: VideoUpscalePreset::DebandSmooth,
+            sharpen_amount: 0.25,
+            ..VideoQualityShaderSettings::default()
+        };
+        assert_eq!(
+            build_mpv_video_filter_chain_with_shaders(
+                &base_filters,
+                base_transform,
+                &deband_plus_cas
+            ),
+            "lavfi=[gradfun=strength=1.2:radius=16],lavfi=[cas=strength=0.25]"
+        );
+
+        // AnimeDetail emits unsharp mask.
+        let anime = VideoQualityShaderSettings {
+            upscale_preset: VideoUpscalePreset::AnimeDetail,
+            ..VideoQualityShaderSettings::default()
+        };
+        assert_eq!(
+            build_mpv_video_filter_chain_with_shaders(&base_filters, base_transform, &anime),
+            "lavfi=[unsharp=5:5:0.85:5:5:0.0]"
+        );
+
+        // Verify HDR tone-mapping values match mpv's `tone-mapping` property names.
+        assert_eq!(HdrToneMappingMode::Auto.mpv_value(), "auto");
+        assert_eq!(HdrToneMappingMode::Bt2390.mpv_value(), "bt.2390");
+        assert_eq!(HdrToneMappingMode::Spline.mpv_value(), "spline");
+        assert_eq!(HdrToneMappingMode::Reinhard.mpv_value(), "reinhard");
+        assert_eq!(HdrToneMappingMode::Hable.mpv_value(), "hable");
+        assert_eq!(HdrToneMappingMode::Clip.mpv_value(), "clip");
+
+        // Verify platform GLSL shader separator and hex color normalization.
+        let joined =
+            format_glsl_shaders_list(&["  a.glsl ".to_owned(), String::new(), "b.glsl".to_owned()]);
+        let expected_sep = if cfg!(windows) { ";" } else { ":" };
+        assert_eq!(joined, format!("a.glsl{expected_sep}b.glsl"));
+        assert!(format_glsl_shaders_list(&[]).is_empty());
+
+        assert_eq!(normalize_mpv_hex_color("#aabbcc", "#FFFFFF"), "#AABBCC");
+        assert_eq!(normalize_mpv_hex_color("ff00aa", "#FFFFFF"), "#FF00AA");
+        assert_eq!(normalize_mpv_hex_color("not-a-color", "#FFFFFF"), "#FFFFFF");
+    }
+
+    #[test]
+    fn resolves_secondary_subtitle_track_ids_across_tracks_and_captions() {
+        let tracks = vec![
+            MpvTrackEntry {
+                id: 1,
+                track_type: "video".to_owned(),
+                lang: None,
+                title: None,
+                external_filename: None,
+            },
+            MpvTrackEntry {
+                id: 1,
+                track_type: "sub".to_owned(),
+                lang: Some("en-US".to_owned()),
+                title: Some("English".to_owned()),
+                external_filename: Some("https://example.invalid/en.vtt".to_owned()),
+            },
+            MpvTrackEntry {
+                id: 2,
+                track_type: "sub".to_owned(),
+                lang: Some("es-419".to_owned()),
+                title: Some("Spanish".to_owned()),
+                external_filename: Some("https://example.invalid/es.vtt".to_owned()),
+            },
+        ];
+        let captions = vec![
+            CaptionTrack {
+                language_code: "en".to_owned(),
+                label: "English".to_owned(),
+                url: "https://example.invalid/en.vtt".to_owned(),
+                is_auto_generated: false,
+            },
+            CaptionTrack {
+                language_code: "fr".to_owned(),
+                label: "French".to_owned(),
+                url: "https://example.invalid/fr.vtt".to_owned(),
+                is_auto_generated: false,
+            },
+        ];
+
+        assert_eq!(
+            find_matching_sub_track_id(&tracks, &captions, "es").as_deref(),
+            Some("2")
+        );
+        assert_eq!(
+            find_matching_sub_track_id(&tracks, &captions, "Spanish").as_deref(),
+            Some("2")
+        );
+        assert_eq!(
+            find_matching_sub_track_id(&tracks, &captions, "fr").as_deref(),
+            Some("2")
+        );
+        assert_eq!(find_matching_sub_track_id(&tracks, &captions, "de"), None);
+
+        let before = vec![1i64];
+        assert_eq!(
+            find_newly_added_sub_track_id(&before, &tracks, "https://example.invalid/es.vtt"),
+            Some(2)
+        );
+    }
+
+    #[test]
+    fn formats_mpv_argb_hex_with_opacity_and_safe_fallback() {
+        assert_eq!(format_mpv_argb_hex("#FFFFFF", 100), "#FFFFFFFF");
+        assert_eq!(format_mpv_argb_hex("#000000", 0), "#00000000");
+        assert_eq!(format_mpv_argb_hex("#ffd84d", 50), "#80FFD84D");
+        assert_eq!(format_mpv_argb_hex("00aaff", 120), "#FF00AAFF");
+        assert_eq!(format_mpv_argb_hex("#33112233", 100), "#FF112233");
+        assert_eq!(format_mpv_argb_hex("not-hex", 75), "#BFFFFFFF");
+        assert_eq!(format_mpv_argb_hex("", 0), "#00FFFFFF");
     }
 }

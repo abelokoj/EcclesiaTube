@@ -5,10 +5,13 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::StoreError;
 
 /// Current SQLite schema revision applied by [`crate::Store::open`].
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 /// Built-in superset profile identifier containing all subscriptions across every workspace.
 pub const ALL_CHANNELS_PROFILE_ID: &str = "all-channels";
+
+/// Built-in dedicated local media workspace identifier for videos, music, and audio files on disk.
+pub const LOCAL_MEDIA_PROFILE_ID: &str = "local-media";
 
 /// Built-in protected Favorites playlist identifier.
 pub const FAVORITES_PLAYLIST_ID: &str = "favorites";
@@ -235,6 +238,52 @@ CREATE INDEX IF NOT EXISTS idx_saved_searches_created
     ON saved_searches(created_at_unix DESC);
 "#;
 
+const MIGRATION_V4_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS local_media_folders (
+    path TEXT PRIMARY KEY,
+    label TEXT NOT NULL,
+    media_filter TEXT NOT NULL DEFAULT 'all',
+    added_at_unix INTEGER NOT NULL,
+    last_scanned_unix INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS local_media_items (
+    id TEXT PRIMARY KEY,
+    path TEXT NOT NULL UNIQUE,
+    title TEXT NOT NULL,
+    artist TEXT NOT NULL DEFAULT '',
+    album TEXT NOT NULL DEFAULT '',
+    media_kind TEXT NOT NULL DEFAULT 'video',
+    extension TEXT NOT NULL DEFAULT '',
+    file_size_bytes INTEGER NOT NULL DEFAULT 0,
+    duration_secs INTEGER,
+    modified_unix INTEGER NOT NULL DEFAULT 0,
+    resume_secs INTEGER NOT NULL DEFAULT 0,
+    play_count INTEGER NOT NULL DEFAULT 0,
+    last_played_unix INTEGER,
+    folder_path TEXT NOT NULL DEFAULT '',
+    is_favorite INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_local_media_kind ON local_media_items(media_kind, title);
+CREATE INDEX IF NOT EXISTS idx_local_media_folder ON local_media_items(folder_path);
+CREATE INDEX IF NOT EXISTS idx_local_media_played ON local_media_items(last_played_unix DESC);
+
+CREATE TABLE IF NOT EXISTS playback_sessions (
+    id TEXT PRIMARY KEY,
+    media_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    creator_id TEXT NOT NULL DEFAULT '',
+    creator_name TEXT NOT NULL DEFAULT '',
+    thumbnail_url TEXT,
+    local_path TEXT,
+    source_kind TEXT NOT NULL DEFAULT 'online-video',
+    watched_secs INTEGER NOT NULL DEFAULT 0,
+    played_at_unix INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_playback_sessions_time ON playback_sessions(played_at_unix DESC);
+CREATE INDEX IF NOT EXISTS idx_playback_sessions_media ON playback_sessions(media_id);
+"#;
+
 pub(crate) fn configure_and_migrate(conn: &Connection) -> Result<(), StoreError> {
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
@@ -302,11 +351,26 @@ pub(crate) fn configure_and_migrate(conn: &Connection) -> Result<(), StoreError>
         )?;
     }
 
-    // Seed built-in immutable superset profile and protected local playlists.
+    if current < 4 {
+        conn.execute_batch(MIGRATION_V4_SQL)?;
+        ensure_profiles_v4_columns(conn)?;
+        conn.execute(
+            "INSERT OR IGNORE INTO schema_migrations (version, applied_at_unix)
+             VALUES (4, strftime('%s','now'))",
+            [],
+        )?;
+    }
+
+    // Seed built-in immutable Online superset workspace, Local Media workspace, and protected playlists.
     conn.execute(
-        "INSERT OR IGNORE INTO profiles (id, name, badge_color_hex, is_all_channels, created_at_unix)
-         VALUES (?1, 'All Channels', '#3B82F6', 1, strftime('%s','now'))",
+        "INSERT OR IGNORE INTO profiles (id, name, badge_color_hex, is_all_channels, workspace_kind, created_at_unix)
+         VALUES (?1, 'All Channels', '#3B82F6', 1, 'online', strftime('%s','now'))",
         params![ALL_CHANNELS_PROFILE_ID],
+    )?;
+    conn.execute(
+        "INSERT OR IGNORE INTO profiles (id, name, badge_color_hex, is_all_channels, workspace_kind, created_at_unix)
+         VALUES (?1, 'Local Media', '#0D9488', 0, 'local-media', strftime('%s','now'))",
+        params![LOCAL_MEDIA_PROFILE_ID],
     )?;
     conn.execute(
         "INSERT OR IGNORE INTO playlists (id, title, description, is_local, is_protected, updated_at_unix)
@@ -319,6 +383,16 @@ pub(crate) fn configure_and_migrate(conn: &Connection) -> Result<(), StoreError>
         params![WATCH_LATER_PLAYLIST_ID],
     )?;
 
+    Ok(())
+}
+
+fn ensure_profiles_v4_columns(conn: &Connection) -> Result<(), StoreError> {
+    if !table_has_column(conn, "profiles", "workspace_kind")? {
+        conn.execute(
+            "ALTER TABLE profiles ADD COLUMN workspace_kind TEXT NOT NULL DEFAULT 'online'",
+            [],
+        )?;
+    }
     Ok(())
 }
 

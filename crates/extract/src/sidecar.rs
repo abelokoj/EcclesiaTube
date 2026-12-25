@@ -117,6 +117,75 @@ impl SidecarExtractor {
         args
     }
 
+    /// Builds the exact argument vector passed to `yt-dlp` for extracting single-item JSON from an
+    /// arbitrary media URL (such as Twitch, Rumble, or restricted embeds).
+    ///
+    /// Uses `--` before `raw_url` and passes every option as a distinct argument so untrusted URLs
+    /// can never trigger shell injection or flag smuggling.
+    #[must_use]
+    pub fn build_url_json_args(&self, raw_url: &str) -> Vec<String> {
+        let mut args = vec![
+            "--dump-single-json".to_owned(),
+            "--no-warnings".to_owned(),
+            "--no-playlist".to_owned(),
+            "--skip-download".to_owned(),
+        ];
+
+        if let Some(ref proxy) = self.proxy_url
+            && !proxy.trim().is_empty()
+        {
+            args.push("--proxy".to_owned());
+            args.push(proxy.trim().to_owned());
+        }
+
+        if let Some(ref js_rt) = self.toolchain.js_runtime
+            && !js_rt.trim().is_empty()
+        {
+            args.push("--js-runtimes".to_owned());
+            args.push(js_rt.trim().to_owned());
+        }
+
+        args.push("--".to_owned());
+        args.push(raw_url.trim().to_owned());
+        args
+    }
+
+    /// Extracts [`VideoDetails`] and [`StreamManifest`] for an arbitrary URL via `yt-dlp`.
+    ///
+    /// # Errors
+    /// Returns [`MediaError::BackendUnavailable`] if `yt-dlp` is not installed, or
+    /// [`MediaError::Network`] / [`MediaError::Parse`] if extraction fails.
+    pub fn extract_url(
+        &self,
+        raw_url: &str,
+        fallback_id: &VideoId,
+    ) -> Result<(VideoDetails, StreamManifest), MediaError> {
+        let Some(ref binary) = self.toolchain.yt_dlp_path else {
+            return Err(MediaError::BackendUnavailable(
+                "yt-dlp sidecar executable is not installed".to_owned(),
+            ));
+        };
+
+        let args = self.build_url_json_args(raw_url);
+        let output = Command::new(binary)
+            .args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .map_err(|err| MediaError::Network(format!("failed to invoke yt-dlp: {err}")))?;
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(classify_ytdlp_stderr(&stderr, fallback_id));
+        }
+
+        let json_str = std::str::from_utf8(&output.stdout).map_err(|err| {
+            MediaError::Parse(format!("yt-dlp output was not valid UTF-8: {err}"))
+        })?;
+        parse_ytdlp_video_json(json_str, fallback_id)
+    }
+
     /// Extracts both [`VideoDetails`] and [`StreamManifest`] for `video_id` by running `yt-dlp`.
     ///
     /// # Errors
@@ -625,11 +694,13 @@ pub fn parse_ytdlp_playlist_json(
         });
     }
 
+    let thumbnail_url = entries.first().and_then(|e| e.video.thumbnail_url.clone());
     let summary = PlaylistSummary {
         id: PlaylistId::try_new(&doc.id).unwrap_or_else(|_| fallback_id.clone()),
         title: doc.title,
         description: doc.description.unwrap_or_default(),
         item_count: entries.len(),
+        thumbnail_url,
         is_local: false,
         is_protected: false,
         updated_at_unix: 0,

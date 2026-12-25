@@ -14,19 +14,23 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use ecclesia_tube_core::{
     AppIconStyle, AppSettings, AudioEnhancementSettings, AutoplayPolicy, BackendPreference,
     CaptionBoxStyle, CaptionColorPolicy, CaptionGeometry, ChannelDetails, ChannelFilterOverride,
-    ChannelId, ChannelSummary, Comment, CommunityPost, DeArrowBranding, DislikeStats,
+    ChannelId, ChannelSummary, Comment, CommunityPost, DEFAULT_APP_FONT_SIZE_PT,
+    DEFAULT_SIDEBAR_CHANNELS_GRID_COLUMNS, DEFAULT_SIDEBAR_WIDTH_PX, DeArrowBranding, DislikeStats,
     DownloadRecord, EnrichmentSource, ExternalPlayerPreset, FeedItem, FeedKind, FolderId,
     HeatmapBucket, HistoryEntry, IconColorMode, LandingPage, LayoutDensity, LiveChatEntry,
-    MediaQuality, MediaSource, MuteMode, PackId, PackKind, PlaybackSnapshot, PlaybackState,
-    PlayerEngineKind, PlaylistEntry, PlaylistId, PlaylistSummary, Profile, ProfileId, SavedSearch,
-    ScreenshotDestination, ScreenshotFormat, SearchDurationFilter, SearchFilters,
-    SearchHistoryEntry, SearchResultItem, SearchResults, SearchTypeFilter, ShortcutConflict,
-    ShortcutPreset, ShortcutRegistry, ShortsBehavior, SponsorAction, SponsorCategory,
-    SponsorSegment, StreamFormatMode, StreamManifest, StudyNoteRecord, Subscription,
-    SubscriptionFolder, SyncTransportKind, TabBarStyle, TabId, ThemeFamily, ThemeMode,
-    TranscriptCue, UiLayoutStyle, VideoDetails, VideoFilterPreset, VideoFilterSettings, VideoId,
-    VideoPlayability, VideoRotation, VideoSummary, VideoTransformSettings, ViewingMode,
-    WatchHistoryStats, WatchQueue, WatchedProgressMode, WheelAction,
+    LocalMediaFolder, LocalMediaItem, MAX_SIDEBAR_CHANNELS_GRID_COLUMNS, MAX_SIDEBAR_WIDTH_PX,
+    MIN_SIDEBAR_CHANNELS_GRID_COLUMNS, MIN_SIDEBAR_WIDTH_PX, MediaPlatformKind, MediaQuality,
+    MediaSource, MuteMode, PackId, PackKind, PlaybackSessionEvent, PlaybackSnapshot,
+    PlaybackSourceKind, PlaybackState, PlayerEngineKind, PlaylistEntry, PlaylistId,
+    PlaylistSummary, Profile, ProfileId, RecapPeriod, SavedSearch, ScreenshotDestination,
+    ScreenshotFormat, SearchDurationFilter, SearchFilters, SearchHistoryEntry, SearchResultItem,
+    SearchResults, SearchTypeFilter, ShortcutConflict, ShortcutPreset, ShortcutRegistry,
+    ShortsBehavior, SidebarChannelsLayout, SponsorAction, SponsorCategory, SponsorSegment,
+    StreamFormatMode, StreamManifest, StudyNoteRecord, Subscription, SubscriptionFolder,
+    SyncTransportKind, TabBarStyle, TabId, ThemeFamily, ThemeMode, TranscriptCue, UiLayoutStyle,
+    VideoDetails, VideoFilterPreset, VideoFilterSettings, VideoId, VideoPlayability, VideoRotation,
+    VideoSummary, VideoTransformSettings, ViewingMode, WatchHistoryStats, WatchQueue,
+    WatchedProgressMode, WheelAction, WorkspaceKind, YearRecapSummary, normalize_font_size_pt,
 };
 use ecclesia_tube_downloads::DownloadManager;
 use ecclesia_tube_enrich::{
@@ -38,7 +42,9 @@ use ecclesia_tube_extract::{
     LiveChatMode, PrimaryBackendMode, RssBatchConfig, RssChannelTarget,
     default_rustypipe_cache_dir, format_proxy_uri,
 };
-use ecclesia_tube_packs::{BinarySearchPolicy, PackManager, RuntimeBinary};
+use ecclesia_tube_packs::{
+    BinarySearchPolicy, PackManager, RuntimeBinary, WhisperModelTier, WhisperStatus,
+};
 use ecclesia_tube_platform::{
     DeepLinkTarget, SleepInhibitKind, SleepInhibitor, copy_image_to_clipboard, parse_deep_link,
 };
@@ -50,8 +56,8 @@ use ecclesia_tube_player::{
 use ecclesia_tube_player_win::InteractionCallback;
 use ecclesia_tube_player_win::VideoSurfaceInteraction;
 use ecclesia_tube_store::{
-    ALL_CHANNELS_PROFILE_ID, DuplicatePolicy, ParentalLockPolicy, ParentalLockStatus,
-    ParentalVerificationOutcome, Store,
+    ALL_CHANNELS_PROFILE_ID, DuplicatePolicy, LOCAL_MEDIA_PROFILE_ID, ParentalLockPolicy,
+    ParentalLockStatus, ParentalVerificationOutcome, Store,
 };
 use ecclesia_tube_sync::{SyncConfig, SyncCoordinator, SyncStatus};
 use nsh_core::desktop::WindowMode;
@@ -61,8 +67,8 @@ use nsh_core::media_session::{MediaMetadata, MediaSessionPlaybackState};
 use nsh_core::prelude::*;
 
 use crate::app_icon::{ShellIconSyncPolicy, apply_icon_live};
-use crate::ui::i18n::{UiLocale, apply_locale, install_translations};
-use crate::ui::theme::{ThemePalette, active_palette_with_overrides, apply_theme_with_overrides};
+use crate::ui::i18n::{UiLocale, apply_locale, install_translations, load_external_locale_packs};
+use crate::ui::theme::{ThemePalette, active_palette_with_overrides, apply_theme_from_appearance};
 
 /// Zero-overhead cross-thread queue waking NSH's single-threaded reactive engine directly from
 /// the native Direct2D video surface pointer/wheel callbacks (0% idle CPU, sub-millisecond wakeup).
@@ -156,6 +162,10 @@ pub(crate) enum AppRoute {
     Downloads,
     /// Offline-only filtered view of completed downloads.
     Offline,
+    /// Dedicated Local Media Workspace hub for local videos, music, and audio files on disk.
+    LocalMedia,
+    /// 100% local Visual Year in Review (Recap) story replay view.
+    Recap,
 }
 
 impl AppRoute {
@@ -177,8 +187,46 @@ impl AppRoute {
             Self::History => "History".to_owned(),
             Self::Downloads => "Downloads".to_owned(),
             Self::Offline => "Offline Library".to_owned(),
+            Self::LocalMedia => "Local Media".to_owned(),
+            Self::Recap => "Year in Review".to_owned(),
         }
     }
+}
+
+/// Active filter tab inside the Local Media Workspace hub.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub(crate) enum LocalMediaFilter {
+    /// Every indexed local video, music, audio, and playlist file.
+    #[default]
+    All,
+    /// Local video files only.
+    Video,
+    /// Local music files only.
+    Music,
+    /// Local spoken audio / podcast files only.
+    Audio,
+    /// Starred local favorites.
+    Favorites,
+    /// Recently played local items.
+    Recent,
+    /// Indexed folders management view.
+    Folders,
+}
+
+/// Sort order inside the Local Media Workspace hub.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub(crate) enum LocalMediaSort {
+    /// Recently played / modified first.
+    #[default]
+    Recent,
+    /// Title A-Z.
+    TitleAsc,
+    /// Largest file size first.
+    SizeDesc,
+    /// Longest known duration first.
+    DurationDesc,
+    /// Highest local play count first.
+    MostPlayed,
 }
 
 /// One desktop tab inside the 7-style power tab bar.
@@ -367,6 +415,72 @@ pub(crate) struct RemovedPlaylistItemUndo {
     pub(crate) entry: PlaylistEntry,
 }
 
+/// Active mode for the Combine / Merge Playlist modal overlay.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PlaylistMergeSource {
+    /// Merge a remote YouTube playlist (fetched on demand if `entries` is `None`) into a chosen
+    /// saved local playlist, or save it as a new local playlist.
+    Remote {
+        /// Remote playlist summary metadata.
+        summary: PlaylistSummary,
+        /// Already-loaded entries if opened from `RemotePlaylist` view.
+        entries: Option<Vec<PlaylistEntry>>,
+    },
+    /// Combine another saved playlist or a pasted YouTube playlist URL/ID into `target_id`.
+    IntoTarget {
+        /// Destination local playlist identifier.
+        target_id: PlaylistId,
+        /// Destination local playlist display title.
+        target_title: String,
+    },
+}
+
+/// Calculated total and remaining duration statistics for a playlist or watch queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct PlaylistDurationStats {
+    /// Total duration of all timed items in seconds.
+    pub(crate) total_secs: u64,
+    /// Remaining unwatched duration in seconds (accounting for per-video watch progress).
+    pub(crate) remaining_secs: u64,
+    /// Already watched duration in seconds across the collection.
+    pub(crate) watched_secs: u64,
+    /// Number of entries with known durations.
+    pub(crate) known_count: usize,
+    /// Total number of entries inspected.
+    pub(crate) total_count: usize,
+}
+
+impl PlaylistDurationStats {
+    /// Computes time in seconds required to finish `secs` at playback speed `speed`.
+    #[must_use]
+    pub(crate) fn time_at_speed(secs: u64, speed: f32) -> u64 {
+        let clamped = f64::from(speed.clamp(0.25, 4.0));
+        ((secs as f64) / clamped).round().max(0.0) as u64
+    }
+}
+
+/// Formats a playlist or queue duration in seconds into compact human-readable form
+/// (for example `"4h 32m"`, `"42m 15s"`, or `"1d 3h 15m"`).
+#[must_use]
+pub(crate) fn format_playlist_total_time(total_secs: u64) -> String {
+    if total_secs == 0 {
+        return "0m".to_owned();
+    }
+    let days = total_secs / 86_400;
+    let hours = (total_secs % 86_400) / 3_600;
+    let mins = (total_secs % 3_600) / 60;
+    let secs = total_secs % 60;
+    if days > 0 {
+        format!("{days}d {hours}h {mins:02}m")
+    } else if hours > 0 {
+        format!("{hours}h {mins:02}m")
+    } else if mins > 0 {
+        format!("{mins}m {secs:02}s")
+    } else {
+        format!("{secs}s")
+    }
+}
+
 /// Extended Channel page tab selector covering Home, Videos, Shorts, Live, Playlists, Posts,
 /// Releases, Podcasts, and About metadata.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -537,6 +651,8 @@ pub(crate) struct AppStore {
 
     /// Left navigation rail state.
     pub(crate) sidebar_mode: Signal<SidebarMode>,
+    /// Live resizable expanded width of the left navigation sidebar in logical pixels (`148..=360`).
+    pub(crate) sidebar_width_px: Signal<f32>,
     /// Quick Focus Mode override hiding recommendations, comments, and live chat.
     pub(crate) focus_mode: Signal<bool>,
 
@@ -676,6 +792,14 @@ pub(crate) struct AppStore {
     pub(crate) active_audio_track_id: Signal<String>,
     /// Active subtitle language code (`None` = disabled).
     pub(crate) active_caption_lang: Signal<Option<String>>,
+    /// Active secondary subtitle language code for Dual Subtitles (`None` = disabled).
+    pub(crate) active_secondary_caption_lang: Signal<Option<String>>,
+    /// Active source media platform for the currently loaded Watch item.
+    pub(crate) active_media_platform: Signal<MediaPlatformKind>,
+    /// Active local filesystem path when playing a local file or offline archive.
+    pub(crate) active_local_media_path: Signal<Option<PathBuf>>,
+    /// Active SQLite `local_media_items.id` when playing an indexed local library item.
+    pub(crate) active_local_media_id: Signal<Option<String>>,
     /// Enumerated OS audio output devices `(id, label)` from `libmpv`.
     pub(crate) audio_output_devices: Signal<Vec<(String, String)>>,
     /// Most-replayed seekbar intensity buckets for the active video.
@@ -813,10 +937,58 @@ pub(crate) struct AppStore {
     pub(crate) removed_playlist_undo: Signal<Option<RemovedPlaylistItemUndo>>,
     /// Video currently open in the Add-to-Playlist picker modal.
     pub(crate) playlist_picker_video: Signal<Option<VideoSummary>>,
+    /// Active Combine / Merge Playlist modal state (`None` when closed).
+    pub(crate) playlist_merge_source: Signal<Option<PlaylistMergeSource>>,
+    /// Draft YouTube playlist URL or ID pasted inside the Combine Playlist modal.
+    pub(crate) playlist_merge_url_draft: Signal<String>,
+    /// True while fetching a remote playlist to save or combine.
+    pub(crate) playlist_merge_busy: Signal<bool>,
+    /// Selected playback speed multiplier for live playlist completion-time calculation.
+    pub(crate) playlist_duration_speed: Signal<f32>,
     /// Draft name when creating a new playlist.
     pub(crate) new_playlist_name: Signal<String>,
     /// Draft name when creating a new profile.
     pub(crate) new_profile_name: Signal<String>,
+    /// Selected workspace mode (`Online` vs `LocalMedia`) when creating a new workspace profile.
+    pub(crate) new_profile_kind: Signal<WorkspaceKind>,
+    /// Indexed folders in the dedicated Local Media workspace.
+    pub(crate) local_media_folders: Signal<Vec<LocalMediaFolder>>,
+    /// Indexed local video, music, and audio files in the Local Media workspace.
+    pub(crate) local_media_items: Signal<Vec<LocalMediaItem>>,
+    /// Active category tab inside the Local Media hub.
+    pub(crate) local_media_filter: Signal<LocalMediaFilter>,
+    /// Live search query inside the Local Media hub.
+    pub(crate) local_media_search: Signal<String>,
+    /// Sort order inside the Local Media hub.
+    pub(crate) local_media_sort: Signal<LocalMediaSort>,
+    /// Grid vs List layout inside the Local Media hub.
+    pub(crate) local_media_layout: Signal<BrowseLayout>,
+    /// True while recursively scanning local media folders on a background worker.
+    pub(crate) local_media_scanning: Signal<bool>,
+    /// True while FFmpeg is exporting a lossless A-B clip or audio snippet.
+    pub(crate) clip_export_busy: Signal<bool>,
+    /// Last A-B clip export status message.
+    pub(crate) clip_export_status: Signal<Option<String>>,
+    /// Discovered optional offline Whisper CLI & GGML models status.
+    pub(crate) whisper_status: Signal<Option<WhisperStatus>>,
+    /// True while offline Whisper transcription is generating subtitles.
+    pub(crate) whisper_busy: Signal<bool>,
+    /// Selected Whisper GGML model tier for offline subtitle generation.
+    pub(crate) whisper_model_tier: Signal<WhisperModelTier>,
+    /// Selected period for the Visual Year in Review (Recap).
+    pub(crate) recap_period: Signal<RecapPeriod>,
+    /// Available calendar years present in local history/sessions.
+    pub(crate) recap_available_years: Signal<Vec<i32>>,
+    /// Computed 100% local Year in Review summary snapshot.
+    pub(crate) recap_summary: Signal<YearRecapSummary>,
+    /// Active story slide index (`0..8`) in Visual Year in Review.
+    pub(crate) recap_slide_index: Signal<usize>,
+    /// Whether Visual Year in Review automatically advances slides.
+    pub(crate) recap_auto_play: Signal<bool>,
+    /// Monotonic generation token cancelling superseded Recap auto-advance timers.
+    pub(crate) recap_tick_gen: Signal<u64>,
+    /// Monotonic revision counter bumped when external drop-in locale packs are imported/reloaded.
+    pub(crate) locale_catalog_rev: Signal<u64>,
     /// Draft name when creating a new folder.
     pub(crate) new_folder_name: Signal<String>,
     /// Watch history entries.
@@ -901,6 +1073,7 @@ pub(crate) struct AppStore {
     pub(crate) vim_shortcuts_enabled: Signal<bool>,
     /// Non-intrusive global status notification text.
     pub(crate) status_toast: Signal<Option<String>>,
+    status_toast_gen: Signal<u64>,
 }
 
 pub(crate) fn unix_now() -> i64 {
@@ -1080,6 +1253,7 @@ fn default_playlists() -> Vec<PlaylistSummary> {
             title: "Watch Later".to_owned(),
             description: "Quick-saved study and research videos.".to_owned(),
             item_count: 0,
+            thumbnail_url: None,
             is_local: true,
             is_protected: true,
             updated_at_unix: now,
@@ -1091,6 +1265,7 @@ fn default_playlists() -> Vec<PlaylistSummary> {
             title: "Favorites".to_owned(),
             description: "Protected local favorites archive.".to_owned(),
             item_count: 0,
+            thumbnail_url: None,
             is_local: true,
             is_protected: true,
             updated_at_unix: now,
@@ -1243,14 +1418,14 @@ impl AppStore {
         .or_else(|| ProfileId::try_new(ALL_CHANNELS_PROFILE_ID).ok())
         .unwrap_or_else(|| ProfileId::try_new("default").unwrap_or_else(|_| unreachable!()));
 
+        if !in_memory {
+            let ext_locales = data_dir()
+                .unwrap_or_else(|| std::env::temp_dir().join("ecclesia-tube"))
+                .join("locales");
+            let _ = load_external_locale_packs(&ext_locales);
+        }
         let initial_locale = UiLocale::from_tag(&settings.appearance.locale);
-        apply_theme_with_overrides(
-            settings.appearance.theme_mode,
-            settings.appearance.theme_family,
-            settings.appearance.accent_color_hex.as_deref(),
-            settings.appearance.secondary_accent_hex.as_deref(),
-            settings.appearance.ui_scale_percent,
-        );
+        apply_theme_from_appearance(&settings.appearance);
         let initial_palette = active_palette_with_overrides(
             settings.appearance.theme_mode,
             settings.appearance.theme_family,
@@ -1275,8 +1450,13 @@ impl AppStore {
         let router = None;
         let hub = build_enrichment_hub(&settings);
 
+        let starts_in_local = profiles
+            .iter()
+            .any(|p| p.id == active_profile_id && p.is_local_media());
         let initial_route = if in_memory {
             AppRoute::Subscriptions
+        } else if starts_in_local {
+            AppRoute::LocalMedia
         } else {
             landing_page_to_route(settings.general.landing_page)
         };
@@ -1326,6 +1506,12 @@ impl AppStore {
 
         let effective_engine = settings.player.engine;
         let initial_loop = settings.player.enhancements.loop_video_default;
+        let initial_sidebar_w = f32::from(
+            settings
+                .appearance
+                .sidebar_width_px
+                .clamp(MIN_SIDEBAR_WIDTH_PX, MAX_SIDEBAR_WIDTH_PX),
+        );
         let playback = PlaybackSnapshot {
             engine: effective_engine,
             volume: settings.player.default_volume,
@@ -1378,6 +1564,7 @@ impl AppStore {
             libmpv_init_error: signal(libmpv_err),
 
             sidebar_mode: signal(SidebarMode::Expanded),
+            sidebar_width_px: signal(initial_sidebar_w),
             focus_mode: signal(false),
 
             profiles: signal(profiles),
@@ -1450,6 +1637,10 @@ impl AppStore {
             watch_transport_mode: signal("idle".to_owned()),
             active_audio_track_id: signal("auto".to_owned()),
             active_caption_lang: signal(None),
+            active_secondary_caption_lang: signal(None),
+            active_media_platform: signal(MediaPlatformKind::YouTube),
+            active_local_media_path: signal(None),
+            active_local_media_id: signal(None),
             audio_output_devices: signal(vec![(
                 "auto".to_owned(),
                 "System Default (Auto)".to_owned(),
@@ -1523,8 +1714,32 @@ impl AppStore {
             playlist_view_layout: signal(BrowseLayout::Grid),
             removed_playlist_undo: signal(None),
             playlist_picker_video: signal(None),
+            playlist_merge_source: signal(None),
+            playlist_merge_url_draft: signal(String::new()),
+            playlist_merge_busy: signal(false),
+            playlist_duration_speed: signal(1.0),
             new_playlist_name: signal(String::new()),
             new_profile_name: signal(String::new()),
+            new_profile_kind: signal(WorkspaceKind::Online),
+            local_media_folders: signal(Vec::new()),
+            local_media_items: signal(Vec::new()),
+            local_media_filter: signal(LocalMediaFilter::All),
+            local_media_search: signal(String::new()),
+            local_media_sort: signal(LocalMediaSort::Recent),
+            local_media_layout: signal(BrowseLayout::Grid),
+            local_media_scanning: signal(false),
+            clip_export_busy: signal(false),
+            clip_export_status: signal(None),
+            whisper_status: signal(None),
+            whisper_busy: signal(false),
+            whisper_model_tier: signal(WhisperModelTier::Base),
+            recap_period: signal(RecapPeriod::AllTime),
+            recap_available_years: signal(Vec::new()),
+            recap_summary: signal(YearRecapSummary::default()),
+            recap_slide_index: signal(0),
+            recap_auto_play: signal(true),
+            recap_tick_gen: signal(0),
+            locale_catalog_rev: signal(0),
             new_folder_name: signal(String::new()),
             history: signal(Vec::new()),
             history_stats: signal(WatchHistoryStats::default()),
@@ -1569,6 +1784,7 @@ impl AppStore {
             settings_search: signal(String::new()),
             vim_shortcuts_enabled: signal(vim_enabled),
             status_toast: signal(None),
+            status_toast_gen: signal(0),
         };
 
         if in_memory {
@@ -1647,6 +1863,7 @@ impl AppStore {
                     this.startup_profile_picker_open.set(true);
                 }
                 this.refresh_explore();
+                this.backfill_missing_subscription_avatars();
                 if this
                     .settings
                     .with_untracked(|s| s.subscriptions.fetch_automatically_on_startup)
@@ -1759,6 +1976,15 @@ impl AppStore {
             }
             if let Ok(saved) = store.list_saved_searches() {
                 self.saved_searches.set(saved);
+            }
+            if let Ok(lm_folders) = store.list_local_media_folders() {
+                self.local_media_folders.set(lm_folders);
+            }
+            if let Ok(lm_items) = store.list_local_media_items(None) {
+                self.local_media_items.set(lm_items);
+            }
+            if let Ok(years) = store.available_recap_years() {
+                self.recap_available_years.set(years);
             }
             if let Ok(notes) = store.list_study_notes(None) {
                 self.study_notes.set(notes);
@@ -2565,6 +2791,9 @@ impl AppStore {
         if before.appearance.accent_color_hex != snapshot.appearance.accent_color_hex
             || before.appearance.secondary_accent_hex != snapshot.appearance.secondary_accent_hex
             || before.appearance.ui_scale_percent != snapshot.appearance.ui_scale_percent
+            || before.appearance.font_family != snapshot.appearance.font_family
+            || (before.appearance.font_size_pt - snapshot.appearance.font_size_pt).abs()
+                > f32::EPSILON
         {
             self.apply_active_theme(&snapshot);
         }
@@ -2589,6 +2818,12 @@ impl AppStore {
             if before.player.enhancements.audio != snapshot.player.enhancements.audio {
                 let _ = engine.set_audio_enhancement(&snapshot.player.enhancements.audio);
             }
+            if before.player.enhancements.equalizer != snapshot.player.enhancements.equalizer {
+                let _ = engine.set_audio_equalizer(&snapshot.player.enhancements.equalizer);
+            }
+            if before.player.enhancements.shaders != snapshot.player.enhancements.shaders {
+                let _ = engine.set_video_quality_shaders(&snapshot.player.enhancements.shaders);
+            }
             if before.player.loudness_normalization != snapshot.player.loudness_normalization {
                 let _ = engine.set_loudness_normalization(snapshot.player.loudness_normalization);
             }
@@ -2598,6 +2833,9 @@ impl AppStore {
             if before.player.audio_delay_ms != snapshot.player.audio_delay_ms {
                 let _ = engine.set_audio_delay_ms(snapshot.player.audio_delay_ms);
             }
+            if before.player.subtitle_delay_ms != snapshot.player.subtitle_delay_ms {
+                let _ = engine.set_subtitle_delay_ms(snapshot.player.subtitle_delay_ms);
+            }
             if before.player.skip_silence != snapshot.player.skip_silence {
                 let _ = engine.set_skip_silence(snapshot.player.skip_silence);
             }
@@ -2605,10 +2843,16 @@ impl AppStore {
                 != snapshot.player.caption_font_scale_percent
                 || before.player.caption_background_opacity
                     != snapshot.player.caption_background_opacity
+                || before.player.caption_font_family != snapshot.player.caption_font_family
+                || before.player.caption_color_hex != snapshot.player.caption_color_hex
+                || (before.player.caption_border_size - snapshot.player.caption_border_size).abs()
+                    > f32::EPSILON
+                || before.player.caption_pos_percent != snapshot.player.caption_pos_percent
+                || before.player.subtitle_style != snapshot.player.subtitle_style
             {
-                let _ = engine.set_caption_style(
+                let _ = engine.set_subtitle_style(
+                    &snapshot.player.subtitle_style,
                     snapshot.player.caption_font_scale_percent,
-                    f32::from(snapshot.player.caption_background_opacity) / 100.0,
                 );
             }
             if before.player.disable_hdr_on_sdr_displays
@@ -2623,19 +2867,44 @@ impl AppStore {
     }
 
     pub(crate) fn apply_active_theme(&self, snapshot: &AppSettings) {
-        apply_theme_with_overrides(
-            snapshot.appearance.theme_mode,
-            snapshot.appearance.theme_family,
-            snapshot.appearance.accent_color_hex.as_deref(),
-            snapshot.appearance.secondary_accent_hex.as_deref(),
-            snapshot.appearance.ui_scale_percent,
-        );
+        apply_theme_from_appearance(&snapshot.appearance);
         self.palette.set(active_palette_with_overrides(
             snapshot.appearance.theme_mode,
             snapshot.appearance.theme_family,
             snapshot.appearance.accent_color_hex.as_deref(),
             snapshot.appearance.secondary_accent_hex.as_deref(),
         ));
+    }
+
+    /// Sets the global default application font family (`None` restores the OS system UI font)
+    /// and applies it live across every open window without restart.
+    pub(crate) fn set_app_font_family(&self, family: Option<String>) {
+        let cleaned = family
+            .map(|f| f.trim().to_owned())
+            .filter(|f| !f.is_empty());
+        self.update_settings(|s| s.appearance.font_family = cleaned);
+    }
+
+    /// Sets the global default base application font size in logical points (`8.0..=32.0`,
+    /// default `14.0 pt`, supporting decimals such as `12.34`) and applies it live across every open
+    /// window.
+    pub(crate) fn set_app_font_size_pt(&self, size_pt: f32) {
+        let normalized = normalize_font_size_pt(size_pt);
+        self.update_settings(|s| s.appearance.font_size_pt = normalized);
+    }
+
+    /// Adjusts the global default base application font size by `delta_pt`.
+    pub(crate) fn adjust_app_font_size_pt(&self, delta_pt: f32) {
+        let cur = self.settings.with_untracked(|s| s.appearance.font_size_pt);
+        self.set_app_font_size_pt(cur + delta_pt);
+    }
+
+    /// Resets global application typography back to the OS system UI font at `14 pt`.
+    pub(crate) fn reset_app_typography(&self) {
+        self.update_settings(|s| {
+            s.appearance.font_family = None;
+            s.appearance.font_size_pt = DEFAULT_APP_FONT_SIZE_PT;
+        });
     }
 
     /// Switches the active OKLCH theme family immediately and persists it.
@@ -2727,7 +2996,7 @@ impl AppStore {
     }
 
     /// Cycles the left navigation sidebar across 3 clicks:
-    /// `Expanded (174 px) -> Rail (54 px icons only) -> Hidden (0 px) -> Expanded`.
+    /// `Expanded (user width) -> Rail (54 px icons only) -> Hidden (0 px) -> Expanded`.
     pub(crate) fn cycle_sidebar_mode(&self) {
         self.sidebar_mode.update(|mode| {
             *mode = match *mode {
@@ -2736,6 +3005,71 @@ impl AppStore {
                 SidebarMode::Hidden => SidebarMode::Expanded,
             };
         });
+    }
+
+    /// Updates the live expanded left sidebar width during drag (`148..=360 px`), snapping smoothly
+    /// to compact `Rail` mode when dragged below `96 px` and expanding back past `120 px`.
+    pub(crate) fn set_sidebar_width_live(&self, width_px: f32) {
+        if !width_px.is_finite() {
+            return;
+        }
+        if width_px < 96.0 {
+            self.sidebar_mode.set(SidebarMode::Rail);
+            return;
+        }
+        if matches!(self.sidebar_mode.get_untracked(), SidebarMode::Rail) && width_px >= 120.0 {
+            self.sidebar_mode.set(SidebarMode::Expanded);
+        }
+        let clamped = width_px.clamp(
+            f32::from(MIN_SIDEBAR_WIDTH_PX),
+            f32::from(MAX_SIDEBAR_WIDTH_PX),
+        );
+        self.sidebar_width_px.set(clamped);
+    }
+
+    /// Persists the current live left sidebar width into settings after a drag finishes.
+    pub(crate) fn commit_sidebar_width(&self) {
+        let width_u16 = (self.sidebar_width_px.get_untracked().round() as u16)
+            .clamp(MIN_SIDEBAR_WIDTH_PX, MAX_SIDEBAR_WIDTH_PX);
+        self.update_settings(|s| s.appearance.sidebar_width_px = width_u16);
+    }
+
+    /// Resets the left sidebar expanded width back to the default `192 px` and persists it.
+    pub(crate) fn reset_sidebar_width(&self) {
+        self.sidebar_mode.set(SidebarMode::Expanded);
+        self.sidebar_width_px
+            .set(f32::from(DEFAULT_SIDEBAR_WIDTH_PX));
+        self.update_settings(|s| s.appearance.sidebar_width_px = DEFAULT_SIDEBAR_WIDTH_PX);
+    }
+
+    /// Switches the left sidebar Channels display between `List` and `Grid` and persists it.
+    pub(crate) fn set_sidebar_channels_layout(&self, layout: SidebarChannelsLayout) {
+        self.update_settings(|s| s.appearance.sidebar_channels_layout = layout);
+    }
+
+    /// Sets the number of channel avatar columns per row in the sidebar Channels grid (`2..=5`).
+    pub(crate) fn set_sidebar_channels_grid_columns(&self, cols: u8) {
+        let clamped = cols.clamp(
+            MIN_SIDEBAR_CHANNELS_GRID_COLUMNS,
+            MAX_SIDEBAR_CHANNELS_GRID_COLUMNS,
+        );
+        self.update_settings(|s| s.appearance.sidebar_channels_grid_columns = clamped);
+    }
+
+    /// Returns the currently configured sidebar Channels grid column count (`2..=5`).
+    #[must_use]
+    pub(crate) fn sidebar_channels_grid_columns(&self) -> u8 {
+        self.settings.with(|s| {
+            let raw = s.appearance.sidebar_channels_grid_columns;
+            if raw == 0 {
+                DEFAULT_SIDEBAR_CHANNELS_GRID_COLUMNS
+            } else {
+                raw.clamp(
+                    MIN_SIDEBAR_CHANNELS_GRID_COLUMNS,
+                    MAX_SIDEBAR_CHANNELS_GRID_COLUMNS,
+                )
+            }
+        })
     }
 
     /// Returns the currently active UI layout style (`CinemaModern` default or `ClassicDesktop`).
@@ -2835,16 +3169,64 @@ impl AppStore {
         }
     }
 
+    /// Resolves a human-readable workspace tab title for `route` using known channels,
+    /// playlists, and video metadata before falling back to raw route IDs.
+    #[must_use]
+    pub(crate) fn resolve_route_title(&self, route: &AppRoute) -> String {
+        match route {
+            AppRoute::Channel(cid) => self
+                .active_channel
+                .with_untracked(|ch| {
+                    ch.as_ref()
+                        .filter(|d| &d.summary.id == cid && !d.summary.name.trim().is_empty())
+                        .map(|d| d.summary.name.clone())
+                })
+                .or_else(|| {
+                    self.subscriptions.with_untracked(|subs| {
+                        subs.iter()
+                            .find(|s| &s.channel_id == cid && !s.channel_name.trim().is_empty())
+                            .map(|s| s.channel_name.clone())
+                    })
+                })
+                .unwrap_or_else(|| route.default_title()),
+            AppRoute::RemotePlaylist(pid) => self
+                .remote_playlist_summary
+                .with_untracked(|s| {
+                    s.as_ref()
+                        .filter(|p| &p.id == pid && !p.title.trim().is_empty())
+                        .map(|p| p.title.clone())
+                })
+                .unwrap_or_else(|| route.default_title()),
+            AppRoute::Watch(vid) => self
+                .watch_video
+                .with_untracked(|v| {
+                    v.as_ref()
+                        .filter(|d| &d.summary.id == vid && !d.summary.title.trim().is_empty())
+                        .map(|d| d.summary.title.clone())
+                })
+                .unwrap_or_else(|| route.default_title()),
+            _ => route.default_title(),
+        }
+    }
+
     /// Navigates Back within the active tab's history.
     pub(crate) fn go_back(&self) {
         let active_id = self.active_tab_id.get_untracked();
+        let next_route = self.tabs.with_untracked(|tabs| {
+            tabs.iter()
+                .find(|t| t.id == active_id)
+                .and_then(|t| t.back_stack.last().cloned())
+        });
+        let resolved_title = next_route.as_ref().map(|r| self.resolve_route_title(r));
         self.tabs.update(|tabs| {
             if let Some(tab) = tabs.iter_mut().find(|t| t.id == active_id)
                 && let Some(prev) = tab.back_stack.pop()
             {
                 let cur = std::mem::replace(&mut tab.route, prev);
                 tab.forward_stack.push(cur);
-                tab.title = tab.route.default_title();
+                tab.title = resolved_title
+                    .clone()
+                    .unwrap_or_else(|| tab.route.default_title());
             }
         });
     }
@@ -2852,13 +3234,21 @@ impl AppStore {
     /// Navigates Forward within the active tab's history.
     pub(crate) fn go_forward(&self) {
         let active_id = self.active_tab_id.get_untracked();
+        let next_route = self.tabs.with_untracked(|tabs| {
+            tabs.iter()
+                .find(|t| t.id == active_id)
+                .and_then(|t| t.forward_stack.last().cloned())
+        });
+        let resolved_title = next_route.as_ref().map(|r| self.resolve_route_title(r));
         self.tabs.update(|tabs| {
             if let Some(tab) = tabs.iter_mut().find(|t| t.id == active_id)
                 && let Some(next) = tab.forward_stack.pop()
             {
                 let cur = std::mem::replace(&mut tab.route, next);
                 tab.back_stack.push(cur);
-                tab.title = tab.route.default_title();
+                tab.title = resolved_title
+                    .clone()
+                    .unwrap_or_else(|| tab.route.default_title());
             }
         });
     }
@@ -3005,6 +3395,14 @@ impl AppStore {
                 }
                 DeepLinkTarget::Search(query) => {
                     self.execute_search(&query);
+                    return;
+                }
+                DeepLinkTarget::LocalFile(path) => {
+                    self.play_local_file_path(&path);
+                    return;
+                }
+                DeepLinkTarget::ExternalMediaUrl(url) => {
+                    self.open_external_media_url(url);
                     return;
                 }
             }
@@ -3697,6 +4095,7 @@ impl AppStore {
                                     };
                                 });
                                 this.sync_sleep_inhibitor();
+                                this.prefetch_next_queued_stream();
                                 if should_autoplay {
                                     this.schedule_telemetry_tick();
                                 } else {
@@ -4118,9 +4517,37 @@ impl AppStore {
             hist.retain(|h| h.video.id != vid);
             hist.insert(0, entry.clone());
         });
+        let source_kind = if entry.video.is_live || entry.video.kind == FeedKind::Live {
+            PlaybackSourceKind::OnlineLive
+        } else if entry.video.kind == FeedKind::Shorts {
+            PlaybackSourceKind::OnlineShort
+        } else {
+            PlaybackSourceKind::OnlineVideo
+        };
+        let session_event = PlaybackSessionEvent {
+            id: format!(
+                "hist-{}-{}",
+                entry.video.id.as_str(),
+                entry.watched_at_unix / 3600
+            ),
+            media_id: entry.video.id.as_str().to_owned(),
+            title: entry.video.title.clone(),
+            creator_id: entry.video.channel_id.as_str().to_owned(),
+            creator_name: entry.video.channel_name.clone(),
+            thumbnail_url: entry.video.thumbnail_url.clone(),
+            local_path: None,
+            source_kind,
+            watched_secs: if entry.progress_secs > 0 {
+                entry.progress_secs
+            } else {
+                entry.video.duration_secs.unwrap_or(60).min(3600)
+            },
+            played_at_unix: entry.watched_at_unix,
+        };
         self.db.with(|db| {
             if let Some(store) = db.borrow().as_ref() {
                 let _ = store.record_watch_history(&entry);
+                let _ = store.record_playback_session(&session_event);
             }
         });
     }
@@ -4965,11 +5392,13 @@ impl AppStore {
             return;
         };
         let now = unix_now();
+        let cover_thumb = items.first().and_then(|v| v.thumbnail_url.clone());
         let summary = PlaylistSummary {
             id: id.clone(),
             title: format!("Saved Queue #{seq}"),
             description: "Promoted from session Watch Queue.".to_owned(),
             item_count: items.len(),
+            thumbnail_url: cover_thumb,
             is_local: true,
             is_protected: false,
             updated_at_unix: now,
@@ -5067,6 +5496,7 @@ impl AppStore {
             title: trimmed.to_owned(),
             description: String::new(),
             item_count: 0,
+            thumbnail_url: None,
             is_local: true,
             is_protected: false,
             updated_at_unix: unix_now(),
@@ -5216,7 +5646,13 @@ impl AppStore {
             if let Ok((details_opt, page)) = res {
                 if let Some(details) = details_opt {
                     let resolved_title = details.summary.name.clone();
+                    let resolved_avatar = details.summary.avatar_url.clone();
                     this.active_channel.set(Some(details));
+                    this.sync_subscription_avatar(
+                        &channel_id,
+                        resolved_avatar,
+                        (!resolved_title.trim().is_empty()).then_some(resolved_title.as_str()),
+                    );
                     if !resolved_title.trim().is_empty() {
                         this.set_tab_title_for_route(
                             &AppRoute::Channel(channel_id),
@@ -5284,7 +5720,7 @@ impl AppStore {
             let sub = Subscription {
                 channel_id: channel_id.clone(),
                 channel_name: channel_name.clone(),
-                avatar_url: None,
+                avatar_url: self.resolve_known_channel_avatar(&channel_id),
                 folder_id: self.selected_folder_id.get_untracked(),
                 rss_etag: None,
                 subscribed_at_unix: unix_now(),
@@ -5298,9 +5734,138 @@ impl AppStore {
             self.status_toast
                 .set(Some(format!("Subscribed to {channel_name}")));
             if !self.is_in_memory {
+                if sub.avatar_url.is_none() {
+                    self.backfill_missing_subscription_avatars();
+                }
                 self.refresh_feeds();
             }
         }
+    }
+
+    fn resolve_known_channel_avatar(&self, channel_id: &ChannelId) -> Option<String> {
+        self.active_channel
+            .with_untracked(|ch| {
+                ch.as_ref()
+                    .filter(|d| &d.summary.id == channel_id)
+                    .and_then(|d| d.summary.avatar_url.clone())
+            })
+            .or_else(|| {
+                self.watch_video.with_untracked(|v| {
+                    v.as_ref()
+                        .filter(|d| &d.summary.channel_id == channel_id)
+                        .and_then(|d| d.channel_avatar_url.clone())
+                })
+            })
+            .or_else(|| {
+                self.search_results.with_untracked(|sr| {
+                    sr.items.iter().find_map(|item| match item {
+                        SearchResultItem::Channel(c) if &c.id == channel_id => c.avatar_url.clone(),
+                        _ => None,
+                    })
+                })
+            })
+            .or_else(|| {
+                self.subscriptions.with_untracked(|subs| {
+                    subs.iter()
+                        .find(|s| &s.channel_id == channel_id)
+                        .and_then(|s| s.avatar_url.clone())
+                })
+            })
+    }
+
+    /// Updates a subscribed channel's cached avatar URL (and optionally display name) in memory
+    /// and SQLite whenever fresher metadata arrives from YouTube.
+    pub(crate) fn sync_subscription_avatar(
+        &self,
+        channel_id: &ChannelId,
+        avatar_url: Option<String>,
+        resolved_name: Option<&str>,
+    ) {
+        let Some(next_avatar) = avatar_url
+            .map(|u| u.trim().to_owned())
+            .filter(|u| !u.is_empty())
+        else {
+            return;
+        };
+        let mut updated_sub: Option<Subscription> = None;
+        self.subscriptions.update(|subs| {
+            if let Some(sub) = subs.iter_mut().find(|s| &s.channel_id == channel_id) {
+                let name_changed = resolved_name
+                    .map(str::trim)
+                    .filter(|n| !n.is_empty())
+                    .is_some_and(|n| {
+                        sub.channel_name == sub.channel_id.as_str() && n != sub.channel_name
+                    });
+                let avatar_changed = sub.avatar_url.as_deref() != Some(next_avatar.as_str());
+                if avatar_changed || name_changed {
+                    sub.avatar_url = Some(next_avatar.clone());
+                    if name_changed
+                        && let Some(n) = resolved_name.map(str::trim).filter(|n| !n.is_empty())
+                    {
+                        sub.channel_name = n.to_owned();
+                    }
+                    updated_sub = Some(sub.clone());
+                }
+            }
+        });
+        if let Some(sub) = updated_sub {
+            let profile_id = self.active_profile_id.get_untracked();
+            self.db.with(|db| {
+                if let Some(store) = db.borrow().as_ref() {
+                    let _ = store.upsert_subscription(&profile_id, &sub);
+                }
+            });
+        }
+    }
+
+    /// Lazily resolves missing YouTube channel avatar URLs in the background for already-subscribed
+    /// channels so the left sidebar displays real channel icons without manual visits.
+    pub(crate) fn backfill_missing_subscription_avatars(&self) {
+        if self.is_in_memory {
+            return;
+        }
+        let missing: Vec<ChannelId> = self.subscriptions.with_untracked(|subs| {
+            subs.iter()
+                .filter(|s| {
+                    s.avatar_url
+                        .as_deref()
+                        .map(str::trim)
+                        .unwrap_or("")
+                        .is_empty()
+                        && s.channel_id.as_str().starts_with("UC")
+                        && s.channel_id.as_str().len() == 24
+                })
+                .take(16)
+                .map(|s| s.channel_id.clone())
+                .collect()
+        });
+        if missing.is_empty() {
+            return;
+        }
+        let Some(router) = self.router_arc() else {
+            return;
+        };
+        let this = *self;
+        self.spawn_on_root(async move {
+            let fetched = blocking(move || {
+                let mut found: Vec<(ChannelId, Option<String>, String)> = Vec::new();
+                for cid in missing {
+                    if let Ok(details) = router.fetch_channel_details(&cid)
+                        && details.summary.avatar_url.is_some()
+                    {
+                        found.push((cid, details.summary.avatar_url, details.summary.name));
+                    }
+                }
+                found
+            })
+            .await;
+            if let Ok(items) = fetched {
+                for (cid, avatar_url, name) in items {
+                    let resolved = (!name.trim().is_empty()).then_some(name.as_str());
+                    this.sync_subscription_avatar(&cid, avatar_url, resolved);
+                }
+            }
+        });
     }
 
     /// Creates a new workspace profile and persists it to SQLite.
@@ -5322,6 +5887,7 @@ impl AppStore {
             name: trimmed.to_owned(),
             badge_color_hex: badge_hex,
             is_all_channels: false,
+            kind: ecclesia_tube_core::WorkspaceKind::Online,
             created_at_unix: unix_now(),
         };
         self.db.with(|db| {
@@ -5352,12 +5918,14 @@ impl AppStore {
                 vec![FeedKind::Videos, FeedKind::Shorts, FeedKind::Live]
             };
         let mut targets = Vec::new();
-        let mut deep_channels: Vec<(ChannelId, String)> = Vec::new();
+        let mut all_valid_channels: Vec<(ChannelId, String)> = Vec::new();
+        let mut channel_names: HashMap<String, String> = HashMap::new();
         for s in subs {
             if !(s.channel_id.as_str().starts_with("UC") && s.channel_id.as_str().len() == 24) {
                 continue;
             }
-            deep_channels.push((s.channel_id.clone(), s.channel_name.clone()));
+            channel_names.insert(s.channel_id.as_str().to_owned(), s.channel_name.clone());
+            all_valid_channels.push((s.channel_id.clone(), s.channel_name.clone()));
             for &kind in &kinds_to_poll {
                 targets.push(RssChannelTarget {
                     channel_id: s.channel_id.clone(),
@@ -5386,17 +5954,20 @@ impl AppStore {
         self.feed_failed_channels.set(Vec::new());
         self.feed_status_message
             .set(Some(format!("Refreshing {total} channel feeds...")));
-        let concurrency = usize::from(
-            self.settings
-                .with_untracked(|s| s.subscriptions.rss_poll_concurrency)
-                .clamp(1, 16),
-        );
+        let (concurrency, fallback_to_api) = self.settings.with_untracked(|s| {
+            (
+                usize::from(s.subscriptions.rss_poll_concurrency.clamp(1, 16)),
+                s.subscriptions.rss_fallback_to_api_on_rate_limit,
+            )
+        });
         let router_deep = Arc::clone(&router);
         let this = *self;
         self.spawn_on_root(async move {
             let outcome = blocking(move || {
                 let cfg = RssBatchConfig {
                     concurrency,
+                    max_retries: 1,
+                    base_backoff: Duration::from_millis(150),
                     ..RssBatchConfig::default()
                 };
                 router.refresh_subscriptions_rss(&targets, cfg, None)
@@ -5404,14 +5975,8 @@ impl AppStore {
             .await;
             match outcome {
                 Ok(report) => {
-                    let count = report.items.len();
+                    let rss_count = report.items.len();
                     let now = unix_now();
-                    let failed_names: Vec<String> = report
-                        .failures
-                        .iter()
-                        .map(|(cid, err)| format!("{} ({err})", cid.as_str()))
-                        .collect();
-                    this.feed_failed_channels.set(failed_names);
 
                     this.db.with(|db| {
                         if let Some(store) = db.borrow().as_ref() {
@@ -5444,19 +6009,52 @@ impl AppStore {
                         .collect();
                     this.merge_feed_items_live(report.items);
                     this.prefetch_dearrow_for_videos(&pref_ids);
-                    this.feed_status_message.set(Some(format!(
-                        "Feed sync complete ({count} updated, {} unchanged, {} failed)",
-                        report.not_modified_count,
-                        report.failures.len()
-                    )));
 
-                    // For concise subscription lists (<= 8 channels), follow up with full 2026
-                    // InnerTube channel pages (Videos/Shorts/Live) so the Subscriptions home page
-                    // shows complete uploads + real durations beyond YouTube's 15-item RSS cap.
-                    if deep_channels.len() <= 8 {
+                    // Collect deduplicated channels that failed RSS (e.g. HTTP 503/429 outages).
+                    let mut failed_by_channel: HashMap<String, String> = HashMap::new();
+                    for (cid, err) in &report.failures {
+                        failed_by_channel
+                            .entry(cid.as_str().to_owned())
+                            .or_insert_with(|| err.clone());
+                    }
+
+                    // Determine which channels should run full 2026 InnerTube tab fetches:
+                    // 1. Any channel whose RSS feed failed when fallback-to-API is enabled.
+                    // 2. Concise subscription lists (<= 8 channels) to load complete uploads
+                    //    + real durations beyond YouTube's 15-item RSS cap.
+                    let mut innertube_channels: Vec<(ChannelId, String)> = Vec::new();
+                    let mut queued_ids: std::collections::HashSet<String> =
+                        std::collections::HashSet::new();
+                    if fallback_to_api {
+                        for (cid, cname) in &all_valid_channels {
+                            if failed_by_channel.contains_key(cid.as_str())
+                                && queued_ids.insert(cid.as_str().to_owned())
+                            {
+                                innertube_channels.push((cid.clone(), cname.clone()));
+                            }
+                        }
+                    }
+                    if all_valid_channels.len() <= 8 {
+                        for (cid, cname) in &all_valid_channels {
+                            if queued_ids.insert(cid.as_str().to_owned()) {
+                                innertube_channels.push((cid.clone(), cname.clone()));
+                            }
+                        }
+                    }
+
+                    if !innertube_channels.is_empty() {
+                        if !failed_by_channel.is_empty() {
+                            this.feed_status_message.set(Some(format!(
+                                "RSS unavailable for {} channel(s); loading directly via InnerTube...",
+                                failed_by_channel.len()
+                            )));
+                        }
                         let extra = blocking(move || {
                             let mut merged = Vec::new();
-                            for (cid, cname) in deep_channels {
+                            let mut recovered: std::collections::HashSet<String> =
+                                std::collections::HashSet::new();
+                            for (cid, cname) in innertube_channels {
+                                let mut channel_ok = false;
                                 for &kind in &[FeedKind::Videos, FeedKind::Shorts, FeedKind::Live] {
                                     if let Ok(page) = router_deep.fetch_channel_tab_page(
                                         &cid,
@@ -5464,29 +6062,109 @@ impl AppStore {
                                         kind,
                                         None,
                                     ) {
+                                        channel_ok = true;
                                         merged.extend(page.items);
                                     }
                                 }
+                                if channel_ok {
+                                    recovered.insert(cid.as_str().to_owned());
+                                }
                             }
-                            merged
+                            (merged, recovered)
                         })
                         .await;
-                        if let Ok(deep_items) = extra
-                            && !deep_items.is_empty()
-                        {
-                            let deep_count = deep_items.len();
-                            this.merge_feed_items_live(deep_items);
-                            this.feed_status_message.set(Some(format!(
-                                "Feed sync complete ({deep_count} full channel uploads loaded across Videos, Shorts & Live)"
-                            )));
+                        if let Ok((deep_items, recovered)) = extra {
+                            for cid_str in recovered {
+                                failed_by_channel.remove(&cid_str);
+                            }
+                            if !deep_items.is_empty() {
+                                let deep_count = deep_items.len();
+                                let deep_now = unix_now();
+                                this.db.with(|db| {
+                                    if let Some(store) = db.borrow().as_ref() {
+                                        let mut by_channel: HashMap<
+                                            (ChannelId, FeedKind),
+                                            Vec<FeedItem>,
+                                        > = HashMap::new();
+                                        for item in &deep_items {
+                                            by_channel
+                                                .entry((
+                                                    item.video.channel_id.clone(),
+                                                    item.feed_kind,
+                                                ))
+                                                .or_default()
+                                                .push(item.clone());
+                                        }
+                                        for ((cid, kind), items) in by_channel {
+                                            let _ =
+                                                store.upsert_feed_cache(&cid, kind, &items, deep_now);
+                                        }
+                                    }
+                                });
+                                let deep_pref_ids: Vec<VideoId> = deep_items
+                                    .iter()
+                                    .take(30)
+                                    .map(|i| i.video.id.clone())
+                                    .collect();
+                                this.merge_feed_items_live(deep_items);
+                                this.prefetch_dearrow_for_videos(&deep_pref_ids);
+                                this.feed_status_message.set(Some(format!(
+                                    "Feed sync complete ({deep_count} full channel uploads loaded across Videos, Shorts & Live)"
+                                )));
+                            } else if failed_by_channel.is_empty() {
+                                this.feed_status_message.set(Some(format!(
+                                    "Feed sync complete ({rss_count} updated, {} unchanged)",
+                                    report.not_modified_count
+                                )));
+                            }
                         }
+                    } else {
+                        this.feed_status_message.set(Some(format!(
+                            "Feed sync complete ({rss_count} updated, {} unchanged, {} failed)",
+                            report.not_modified_count,
+                            failed_by_channel.len()
+                        )));
                     }
+
+                    // Only display the red retry banner for channels that failed BOTH RSS and
+                    // InnerTube fallback, using readable channel names deduplicated per channel.
+                    let mut remaining_failures: Vec<String> = failed_by_channel
+                        .into_iter()
+                        .map(|(cid_str, err)| {
+                            let label = channel_names
+                                .get(&cid_str)
+                                .cloned()
+                                .unwrap_or(cid_str);
+                            format!("{label} ({err})")
+                        })
+                        .collect();
+                    remaining_failures.sort();
+                    this.feed_failed_channels.set(remaining_failures);
                 }
                 Err(err) => {
                     this.feed_status_message
-                        .set(Some(format!("RSS refresh interrupted: {err}")));
+                        .set(Some(format!("Feed refresh interrupted: {err}")));
                 }
             }
+        });
+    }
+
+    /// Displays a transient global status toast that automatically dismisses after `duration`
+    /// unless replaced by a newer toast.
+    pub(crate) fn show_transient_toast(&self, msg: impl Into<String>, duration: Duration) {
+        let gen_id = self.status_toast_gen.get_untracked().wrapping_add(1);
+        self.status_toast_gen.set(gen_id);
+        self.status_toast.set(Some(msg.into()));
+        if self.is_in_memory {
+            return;
+        }
+        let this = *self;
+        self.root_owner.run(move || {
+            drop(set_timeout(duration, move || {
+                if this.status_toast_gen.get_untracked() == gen_id {
+                    this.status_toast.set(None);
+                }
+            }));
         });
     }
 
@@ -5502,7 +6180,8 @@ impl AppStore {
                     .iter_mut()
                     .find(|e| e.video.id == item.video.id && e.feed_kind == item.feed_kind)
                 {
-                    if prev.video.published_unix.is_some() && item.video.published_unix.is_none() {
+                    if prev.video.published_unix.is_some() {
+                        // Preserve exact RFC-3339 RSS timestamps over coarse relative estimates.
                         item.video.published_unix = prev.video.published_unix;
                     }
                     if prev.video.duration_secs.is_some() && item.video.duration_secs.is_none() {

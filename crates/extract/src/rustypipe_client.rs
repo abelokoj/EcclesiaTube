@@ -1402,6 +1402,8 @@ impl MediaSource for RustyPipeClient {
             })
             .collect();
 
+        let thumbnail_url = best_thumbnail_url(&playlist.thumbnail)
+            .or_else(|| entries.first().and_then(|e| e.video.thumbnail_url.clone()));
         let summary = PlaylistSummary {
             id: PlaylistId::try_new(&playlist.id).unwrap_or_else(|_| playlist_id.clone()),
             title: playlist.name,
@@ -1410,6 +1412,7 @@ impl MediaSource for RustyPipeClient {
                 .map(|d| d.to_plaintext())
                 .unwrap_or_default(),
             item_count: usize::try_from(playlist.video_count).unwrap_or(entries.len()),
+            thumbnail_url,
             is_local: false,
             is_protected: false,
             updated_at_unix: 0,
@@ -1903,6 +1906,7 @@ fn map_playlist_item(item: rp::PlaylistItem) -> Option<PlaylistSummary> {
             .video_count
             .and_then(|v| usize::try_from(v).ok())
             .unwrap_or(0),
+        thumbnail_url: best_thumbnail_url(&item.thumbnail),
         is_local: false,
         is_protected: false,
         updated_at_unix: 0,

@@ -272,6 +272,12 @@ pub enum IconId {
     PlayNext,
     /// Saved search / favorite star icon.
     Star,
+    /// Local music note glyph for the Local Media workspace.
+    MusicNote,
+    /// Local storage drive glyph for switching to the Local Media workspace.
+    HardDrive,
+    /// Scissors glyph for lossless A-B clip and audio snippet export.
+    Scissors,
 }
 
 impl IconId {
@@ -310,6 +316,7 @@ impl IconId {
             Self::Shield
             | Self::Downloads
             | Self::Offline
+            | Self::HardDrive
             | Self::Check
             | Self::Sync
             | Self::WindowMaximize
@@ -317,6 +324,7 @@ impl IconId {
 
             Self::Queue
             | Self::Playlists
+            | Self::MusicNote
             | Self::Folder
             | Self::FolderOpen
             | Self::Chapters
@@ -333,6 +341,7 @@ impl IconId {
             | Self::SpeedUp
             | Self::Pin
             | Self::Loop
+            | Self::Scissors
             | Self::Repeat
             | Self::RepeatOne
             | Self::Shuffle
@@ -748,6 +757,18 @@ impl IconId {
             Self::Star => (
                 "round",
                 r#"<polygon points="12,3 14.9,8.9 21.4,9.8 16.7,14.4 17.8,20.9 12,17.8 6.2,20.9 7.3,14.4 2.6,9.8 9.1,8.9"/>"#,
+            ),
+            Self::MusicNote => (
+                "round",
+                r#"<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>"#,
+            ),
+            Self::HardDrive => (
+                "round",
+                r#"<line x1="22" y1="12" x2="2" y2="12"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/><circle cx="6" cy="16" r="1" fill="currentColor" stroke="none"/><circle cx="10" cy="16" r="1" fill="currentColor" stroke="none"/>"#,
+            ),
+            Self::Scissors => (
+                "round",
+                r#"<circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/>"#,
             ),
         }
     }

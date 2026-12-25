@@ -2,6 +2,7 @@
 //! full library CRUD, and multi-format import/export for Ecclesia Tube.
 
 pub mod import_export;
+mod local_media_recap;
 pub mod models;
 pub mod parental;
 mod repository;
@@ -22,7 +23,8 @@ pub use parental::{
     verify_parental_passphrase,
 };
 pub use schema::{
-    ALL_CHANNELS_PROFILE_ID, FAVORITES_PLAYLIST_ID, SCHEMA_VERSION, WATCH_LATER_PLAYLIST_ID,
+    ALL_CHANNELS_PROFILE_ID, FAVORITES_PLAYLIST_ID, LOCAL_MEDIA_PROFILE_ID, SCHEMA_VERSION,
+    WATCH_LATER_PLAYLIST_ID,
 };
 
 /// Storage error returned by [`Store`] operations.
@@ -143,8 +145,15 @@ mod tests {
         );
 
         let profiles = store.list_profiles().expect("list profiles");
-        assert_eq!(profiles.len(), 1);
+        assert_eq!(profiles.len(), 2);
         assert!(profiles[0].is_all_channels);
+        assert_eq!(profiles[1].id.as_str(), LOCAL_MEDIA_PROFILE_ID);
+        assert!(profiles[1].is_local_media());
+        assert!(
+            store
+                .delete_profile(&ProfileId::try_new(LOCAL_MEDIA_PROFILE_ID).expect("local id"))
+                .is_err()
+        );
 
         // Built-in protected playlists are seeded cleanly.
         let playlists = store.list_playlists().expect("list playlists");
@@ -194,6 +203,7 @@ mod tests {
                 name: "Study".to_owned(),
                 badge_color_hex: "#10B981".to_owned(),
                 is_all_channels: false,
+                kind: ecclesia_tube_core::WorkspaceKind::Online,
                 created_at_unix: 100,
             })
             .expect("create study");
@@ -335,6 +345,7 @@ mod tests {
                 title: "Rust Talks".to_owned(),
                 description: "Systems talks".to_owned(),
                 item_count: 0,
+                thumbnail_url: None,
                 is_local: true,
                 is_protected: false,
                 updated_at_unix: 100,
@@ -594,6 +605,7 @@ mod tests {
             title: "Benchmarks".to_owned(),
             description: "Perf runs".to_owned(),
             item_count: 0,
+            thumbnail_url: None,
             is_local: true,
             is_protected: false,
             updated_at_unix: 150,
@@ -1092,5 +1104,233 @@ mod tests {
         assert_eq!(full_rep.saved_searches_imported, 1);
         assert_eq!(restored.list_study_notes(None).expect("notes").len(), 1);
         assert_eq!(restored.list_saved_searches().expect("saved").len(), 1);
+    }
+
+    #[test]
+    fn youtube_takeout_zip_html_freeshow_and_ndjson_importers_work() {
+        use std::io::{Cursor, Write};
+        use zip::write::SimpleFileOptions;
+        use zip::{CompressionMethod, ZipWriter};
+
+        let store = Store::open_in_memory().expect("store");
+        let all_id = ProfileId::try_new(ALL_CHANNELS_PROFILE_ID).expect("all");
+
+        // 1. Full Google Takeout YouTube ZIP archive
+        let mut yt_buf = Cursor::new(Vec::new());
+        {
+            let mut zw = ZipWriter::new(&mut yt_buf);
+            let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+
+            zw.start_file(
+                "Takeout/YouTube and YouTube Music/subscriptions/subscriptions.csv",
+                opts,
+            )
+            .expect("subs entry");
+            zw.write_all(
+                b"Channel Id,Channel Url,Channel Title\nUC1JTQBa5QxZCpXrFSkMxmPw,https://www.youtube.com/channel/UC1JTQBa5QxZCpXrFSkMxmPw,Grace Media\n",
+            )
+            .expect("write subs");
+
+            zw.start_file(
+                "Takeout/YouTube and YouTube Music/playlists/Sunday Sermons-videos.csv",
+                opts,
+            )
+            .expect("pl entry");
+            zw.write_all(
+                b"Video ID,Playlist Video Creation Timestamp\nzVBHOKJgouI,2024-03-25T20:42:08+00:00\nW0KdKhTeVKM,2024-03-25T20:42:28+00:00\n",
+            )
+            .expect("write pl");
+
+            zw.start_file(
+                "Takeout/YouTube and YouTube Music/history/watch-history.json",
+                opts,
+            )
+            .expect("hist entry");
+            zw.write_all(
+                br#"[{"title":"Watched Morning Study","titleUrl":"https://www.youtube.com/watch?v=zVBHOKJgouI","subtitles":[{"name":"Grace Media","url":"https://www.youtube.com/channel/UC1JTQBa5QxZCpXrFSkMxmPw"}],"time":"2026-07-24T12:34:56.000Z"}]"#,
+            )
+            .expect("write hist");
+
+            zw.start_file(
+                "Takeout/YouTube and YouTube Music/history/search-history.json",
+                opts,
+            )
+            .expect("sh entry");
+            zw.write_all(
+                br#"[{"title":"Searched for church history lectures","time":"2026-05-14T18:30:00.000Z"}]"#,
+            )
+            .expect("write sh");
+
+            zw.finish().expect("finish yt zip");
+        }
+        let yt_rep = store
+            .import_youtube_export_bytes(&all_id, "takeout-2026.zip", yt_buf.get_ref(), 900)
+            .expect("import yt zip");
+        assert_eq!(yt_rep.subscriptions_imported, 1);
+        assert_eq!(yt_rep.playlists_imported, 1);
+        assert_eq!(yt_rep.playlist_items_imported, 2);
+        assert_eq!(yt_rep.history_imported, 1);
+        assert_eq!(yt_rep.search_history_imported, 1);
+        assert!(
+            store
+                .list_playlists()
+                .expect("pls")
+                .iter()
+                .any(|p| p.title == "Sunday Sermons")
+        );
+
+        // 2. YouTube Takeout HTML watch history
+        let html = br#"<html><body>Watched <a href="https://www.youtube.com/watch?v=CROsRH_tC9k">Evening Teaching &amp; Prayer</a></body></html>"#;
+        let html_rep = store
+            .import_youtube_export_bytes(&all_id, "watch-history.html", html, 910)
+            .expect("import html");
+        assert_eq!(html_rep.history_imported, 1);
+
+        // 3. FreeShow `.project` ZIP bundle containing `data.json` with YouTube items
+        let mut fs_buf = Cursor::new(Vec::new());
+        {
+            let mut zw = ZipWriter::new(&mut fs_buf);
+            let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+            zw.start_file("data.json", opts).expect("data.json");
+            zw.write_all(
+                br#"{
+                    "project": {
+                        "name": "Sunday Morning Service",
+                        "shows": [
+                            {"id": "zVBHOKJgouI", "type": "youtube", "name": "Opening Countdown"},
+                            {"id": "https://youtu.be/CROsRH_tC9k", "type": "youtube", "name": "Missions Clip"}
+                        ]
+                    },
+                    "shows": {
+                        "sermon": {
+                            "name": "Sermon Slides",
+                            "media": {
+                                "m1": {"path": "https://www.youtube.com/embed/W0KdKhTeVKM", "name": "Closing Illustration"}
+                            }
+                        }
+                    }
+                }"#,
+            )
+            .expect("write freeshow json");
+            zw.finish().expect("finish fs zip");
+        }
+        let fs_rep = store
+            .import_freeshow_export_bytes("Sunday Morning.project", fs_buf.get_ref(), 920)
+            .expect("import freeshow zip");
+        assert_eq!(fs_rep.playlists_imported, 1);
+        assert_eq!(fs_rep.playlist_items_imported, 3);
+        assert!(
+            store
+                .list_playlists()
+                .expect("pls")
+                .iter()
+                .any(|p| p.title == "FreeShow: Sunday Morning Service")
+        );
+
+        // 4. Auto-detect NDJSON `.db` backup containing playlist + history records
+        let ndjson = concat!(
+            r#"{"_id":"pl-nd-1","playlistName":"Archive Talks","videos":[{"videoId":"zVBHOKJgouI","title":"Archive 1","author":"Speaker","authorId":"UC1JTQBa5QxZCpXrFSkMxmPw"}]}"#,
+            "\n",
+            r#"{"videoId":"W0KdKhTeVKM","title":"Watched Item","author":"Speaker","authorId":"UC1JTQBa5QxZCpXrFSkMxmPw","watchProgress":45,"timeWatched":1700000000}"#,
+            "\n"
+        );
+        let nd_rep = store
+            .import_auto_ndjson_db(&all_id, ndjson, 930)
+            .expect("import ndjson");
+        assert_eq!(nd_rep.playlists_imported, 1);
+        assert_eq!(nd_rep.playlist_items_imported, 1);
+        assert_eq!(nd_rep.history_imported, 1);
+    }
+
+    #[test]
+    fn local_media_library_crud_and_year_recap_analytics_work() {
+        use ecclesia_tube_core::{
+            LocalMediaFolder, LocalMediaItem, LocalMediaKind, PlaybackSessionEvent,
+            PlaybackSourceKind, RecapPeriod,
+        };
+
+        let store = Store::open_in_memory().expect("open");
+
+        // Folder + local media items CRUD
+        let folder = LocalMediaFolder {
+            path: "C:/Media/Music".to_owned(),
+            label: "Music".to_owned(),
+            media_filter: "all".to_owned(),
+            added_at_unix: 1_767_225_600, // 2026-01-01 00:00:00 UTC
+            last_scanned_unix: None,
+        };
+        store
+            .add_local_media_folder(&folder)
+            .expect("add local folder");
+        assert_eq!(store.list_local_media_folders().expect("folders").len(), 1);
+
+        let track = LocalMediaItem {
+            id: "local-track-01".to_owned(),
+            path: "C:/Media/Music/Choir - Morning Grace.flac".to_owned(),
+            title: "Morning Grace".to_owned(),
+            artist: "Choir".to_owned(),
+            album: "Worship".to_owned(),
+            media_kind: LocalMediaKind::Music,
+            extension: "flac".to_owned(),
+            file_size_bytes: 28_000_000,
+            duration_secs: Some(320),
+            modified_unix: 1_767_225_600,
+            resume_secs: 0,
+            play_count: 0,
+            last_played_unix: None,
+            folder_path: "C:/Media/Music".to_owned(),
+            is_favorite: false,
+        };
+        store.upsert_local_media_item(&track).expect("upsert item");
+        store
+            .update_local_media_progress("local-track-01", 310, Some(320), true, 1_770_000_000)
+            .expect("update progress");
+        assert!(
+            store
+                .toggle_local_media_favorite("local-track-01")
+                .expect("toggle fav")
+        );
+        let loaded = store
+            .get_local_media_item("local-track-01")
+            .expect("get")
+            .expect("present");
+        assert_eq!(loaded.play_count, 1);
+        assert!(loaded.is_favorite);
+
+        // Playback sessions across consecutive days in 2026
+        let day1 = 1_770_012_000_i64; // Feb 2026
+        let day2 = day1 + 86_400;
+        let day3 = day2 + 86_400;
+        for (idx, ts) in [day1, day2, day3].into_iter().enumerate() {
+            store
+                .record_playback_session(&PlaybackSessionEvent {
+                    id: format!("sess-{idx}"),
+                    media_id: "vid-sermon-1".to_owned(),
+                    title: "Faith and Wisdom Teaching".to_owned(),
+                    creator_id: "UC_teach_01".to_owned(),
+                    creator_name: "Teaching Channel".to_owned(),
+                    thumbnail_url: None,
+                    local_path: None,
+                    source_kind: PlaybackSourceKind::OnlineVideo,
+                    watched_secs: 1_800,
+                    played_at_unix: ts,
+                })
+                .expect("record session");
+        }
+
+        let years = store.available_recap_years().expect("years");
+        assert!(years.contains(&2026));
+
+        let recap = store
+            .compute_year_recap(RecapPeriod::Year(2026), day3 + 3600)
+            .expect("compute recap");
+        assert!(recap.total_watch_secs >= 5_710);
+        assert_eq!(recap.total_videos_watched, 1);
+        assert_eq!(recap.total_local_media_plays, 1);
+        assert!(recap.longest_streak_days >= 3);
+        assert!(!recap.top_channels.is_empty());
+        assert_eq!(recap.top_channels[0].channel_name, "Teaching Channel");
+        assert!(recap.format_split.total_online_secs() >= 5_400);
+        assert!(recap.format_split.total_local_secs() >= 310);
     }
 }

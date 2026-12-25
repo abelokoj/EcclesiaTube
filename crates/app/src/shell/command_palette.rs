@@ -2,8 +2,8 @@
 //! built directly over `nsh_base::command()`.
 
 use ecclesia_tube_core::{
-    AppIconStyle, IconColorMode, ShortcutPreset, TabBarStyle, ThemeFamily, UiLayoutStyle,
-    ViewingMode,
+    AppIconStyle, AudioEqPreset, IconColorMode, ShortcutPreset, TabBarStyle, ThemeFamily,
+    UiLayoutStyle, ViewingMode,
 };
 use nsh_base::{CommandEntry, CommandItem, button, command, theme};
 use nsh_core::prelude::*;
@@ -156,6 +156,9 @@ fn build_command_items(store: AppStore) -> Vec<CommandItem> {
     let active_icon_mode = settings.appearance.icon_color_mode;
     let active_layout_style = settings.appearance.ui_layout_style;
     let active_locale = store.locale.get();
+    let is_local_ws = store.is_local_workspace();
+    let eq_enabled = settings.player.enhancements.equalizer.enabled;
+    let eq_preset = settings.player.enhancements.equalizer.preset;
 
     let mut items = vec![
         CommandItem::new("nav.subscriptions", "Go to Subscriptions")
@@ -176,6 +179,9 @@ fn build_command_items(store: AppStore) -> Vec<CommandItem> {
         CommandItem::new("nav.history", "Go to Watch History")
             .group("Navigation")
             .keywords(["recent", "resume"]),
+        CommandItem::new("recap.open", "Open Year in Review (Visual Recap)")
+            .group("Navigation")
+            .keywords(["recap", "year", "review", "replay", "analytics", "stats"]),
         CommandItem::new("nav.downloads", "Go to Downloads & Offline Library")
             .group("Navigation")
             .keywords(["offline", "mp4", "opus"]),
@@ -183,6 +189,31 @@ fn build_command_items(store: AppStore) -> Vec<CommandItem> {
             .group("Navigation")
             .shortcut("mod+,")
             .keywords(["preferences", "config"]),
+        CommandItem::new(
+            "workspace.local",
+            "Switch to Local Media Workspace (Music, Videos, Audio)",
+        )
+        .group("Local Media")
+        .checked(is_local_ws)
+        .keywords(["local", "music", "videos", "audio", "workspace", "files"]),
+        CommandItem::new(
+            "workspace.online",
+            "Switch to Online Workspace (All Channels)",
+        )
+        .group("Workspace")
+        .checked(!is_local_ws)
+        .keywords(["online", "channels", "subscriptions", "workspace"]),
+        CommandItem::new(
+            "local.open_files",
+            "Open Local Video, Music, or Audio Files...",
+        )
+        .group("Local Media")
+        .keywords([
+            "open", "local", "files", "video", "music", "audio", "mp4", "flac",
+        ]),
+        CommandItem::new("local.add_folder", "Add Local Media Folder...")
+            .group("Local Media")
+            .keywords(["folder", "directory", "scan", "local", "library", "music"]),
         CommandItem::new("tab.new", "Open New Workspace Tab")
             .group("Tabs")
             .shortcut("mod+t"),
@@ -275,6 +306,17 @@ fn build_command_items(store: AppStore) -> Vec<CommandItem> {
             .shortcut("alt+b")
             .checked(settings.player.enhancements.audio.boost_enabled)
             .keywords(["gain", "bass", "limiter", "loud"]),
+        CommandItem::new("player.eq_voice", "Audio EQ: Voice Clarity Preset")
+            .group("Player Enhancements")
+            .checked(eq_enabled && eq_preset == AudioEqPreset::VoiceClarity)
+            .keywords(["eq", "equalizer", "voice", "clarity", "speech", "audio"]),
+        CommandItem::new("player.eq_flat", "Audio EQ: Reset to Flat")
+            .group("Player Enhancements")
+            .checked(!eq_enabled || eq_preset == AudioEqPreset::Flat)
+            .keywords(["eq", "equalizer", "flat", "reset", "audio"]),
+        CommandItem::new("player.sub_reset", "Subtitle Studio: Reset Style")
+            .group("Player Enhancements")
+            .keywords(["subtitle", "captions", "studio", "style", "reset"]),
         CommandItem::new("player.filters", "Toggle Real-Time Video Filters")
             .group("Player Enhancements")
             .shortcut("alt+v")
@@ -445,8 +487,13 @@ fn dispatch_command(store: AppStore, id: &str) {
         "nav.queue" => store.navigate(AppRoute::Queue),
         "nav.playlists" => store.navigate(AppRoute::Playlists),
         "nav.history" => store.navigate(AppRoute::History),
+        "recap.open" => store.open_year_recap(),
         "nav.downloads" => store.navigate(AppRoute::Downloads),
         "nav.settings" => store.open_settings(SettingsCategory::Appearance),
+        "workspace.local" => store.switch_to_local_workspace(),
+        "workspace.online" => store.switch_to_online_workspace(),
+        "local.open_files" => store.open_local_media_files_picker(),
+        "local.add_folder" => store.add_local_media_folder_picker(),
         "tab.new" => store.open_tab(AppRoute::Subscriptions, None, true),
         "tab.duplicate" => store.duplicate_active_tab(),
         "tab.reopen" => store.reopen_closed_tab(),
@@ -501,6 +548,9 @@ fn dispatch_command(store: AppStore, id: &str) {
         "workspace.new_window" => store.spawn_new_window(),
         "player.cinema_dim" => store.toggle_cinema_dimming(),
         "player.boost" => store.toggle_volume_boost(),
+        "player.eq_voice" => store.apply_audio_eq_preset(AudioEqPreset::VoiceClarity),
+        "player.eq_flat" => store.reset_audio_equalizer(),
+        "player.sub_reset" => store.reset_subtitle_style(),
         "player.filters" => store.toggle_video_filters(),
         "player.loop" => store.toggle_loop_video(),
         "player.flip" => store.flip_video_horizontal(),

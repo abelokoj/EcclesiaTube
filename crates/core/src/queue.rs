@@ -420,11 +420,13 @@ impl WatchQueue {
                 added_at_unix: now_unix,
             })
             .collect();
+        let thumbnail_url = entries.first().and_then(|e| e.video.thumbnail_url.clone());
         let summary = PlaylistSummary {
             id: playlist_id,
             title: title.into(),
             description: description.into(),
             item_count: entries.len(),
+            thumbnail_url,
             is_local: true,
             is_protected: false,
             updated_at_unix: now_unix,

@@ -1,7 +1,7 @@
 //! Full multi-format library import and export engine (NDJSON/DB, OPML, Takeout CSV/JSON,
 //! Portable JSON, and Single-File Full Archive Backup with strict parental-secret redaction).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::io::{Cursor, Read, Write};
 
@@ -24,6 +24,10 @@ use crate::{Store, StoreError};
 const MAX_BACKUP_ARCHIVE_BYTES: u64 = 64 * 1024 * 1024;
 /// Maximum file entries allowed inside a single-file backup archive.
 const MAX_BACKUP_ENTRIES: usize = 64;
+/// Maximum entries scanned inside an external YouTube Takeout or FreeShow ZIP archive.
+const MAX_EXTERNAL_ZIP_ENTRIES: usize = 1024;
+/// Maximum total decompressed text bytes read from an external ZIP archive (128 MiB).
+const MAX_EXTERNAL_ZIP_TEXT_BYTES: u64 = 128 * 1024 * 1024;
 
 /// Supported local data import and export formats (competitor-neutral generic names).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -396,6 +400,7 @@ impl Store {
                                     name: record.name,
                                     badge_color_hex: record.bg_color,
                                     is_all_channels: false,
+                                    kind: ecclesia_tube_core::WorkspaceKind::Online,
                                     created_at_unix: now_unix,
                                 })?;
                                 report.profiles_imported += 1;
@@ -702,6 +707,7 @@ impl Store {
                             title: rec.playlist_name,
                             description: rec.description,
                             item_count: 0,
+                            thumbnail_url: None,
                             is_local: true,
                             is_protected: rec.protected,
                             updated_at_unix: if rec.last_updated_at > 0 {
@@ -752,96 +758,8 @@ impl Store {
                 }
             }
             ExchangeFormat::TakeoutCsv => {
-                let rows = parse_csv(payload);
-                let mut created_ids: BTreeMap<String, PlaylistId> = BTreeMap::new();
-                for (idx, row) in rows.iter().enumerate() {
-                    if row.is_empty() {
-                        continue;
-                    }
-                    let col0 = row[0].trim();
-                    if idx == 0
-                        && (col0.eq_ignore_ascii_case("playlist id")
-                            || col0.eq_ignore_ascii_case("video id"))
-                    {
-                        continue;
-                    }
-                    // Support both Ecclesia 7-column playlist CSV and standard 2-column Takeout CSV (`Video ID,Timestamp`).
-                    let (pid, pl_title, vid_raw, v_title, cid_raw, cname, added_at) =
-                        if row.len() >= 7 {
-                            let Ok(pid) = PlaylistId::try_new(row[0].trim()) else {
-                                report.skipped_records += 1;
-                                continue;
-                            };
-                            (
-                                pid,
-                                row[1].trim().to_owned(),
-                                row[2].trim().to_owned(),
-                                row[3].trim().to_owned(),
-                                row[4].trim().to_owned(),
-                                row[5].trim().to_owned(),
-                                row[6].trim().parse::<i64>().unwrap_or(now_unix),
-                            )
-                        } else {
-                            let Ok(pid) = PlaylistId::try_new("imported-csv-playlist") else {
-                                report.skipped_records += 1;
-                                continue;
-                            };
-                            (
-                                pid,
-                                "Imported Playlist".to_owned(),
-                                col0.to_owned(),
-                                col0.to_owned(),
-                                "unknown-channel".to_owned(),
-                                "Unknown Channel".to_owned(),
-                                now_unix,
-                            )
-                        };
-
-                    let Ok(video_id) = VideoId::try_new(&vid_raw) else {
-                        report.skipped_records += 1;
-                        continue;
-                    };
-                    if !created_ids.contains_key(pid.as_str()) {
-                        if self.get_playlist(&pid)?.is_none() {
-                            self.create_playlist(&PlaylistSummary {
-                                id: pid.clone(),
-                                title: pl_title,
-                                description: String::new(),
-                                item_count: 0,
-                                is_local: true,
-                                is_protected: false,
-                                updated_at_unix: now_unix,
-                            })?;
-                            report.playlists_imported += 1;
-                        }
-                        created_ids.insert(pid.as_str().to_owned(), pid.clone());
-                    }
-                    let channel_id = match ChannelId::try_new(&cid_raw) {
-                        Ok(id) => id,
-                        Err(_) => fallback_channel_id()?,
-                    };
-                    let entry = PlaylistEntry {
-                        entry_id: format!("csv-{}-{idx}-{}", pid.as_str(), video_id.as_str()),
-                        video: VideoSummary {
-                            id: video_id,
-                            title: v_title,
-                            channel_id,
-                            channel_name: cname,
-                            duration_secs: None,
-                            view_count: None,
-                            published_unix: None,
-                            thumbnail_url: None,
-                            kind: FeedKind::Videos,
-                            is_live: false,
-                            is_upcoming: false,
-                        },
-                        position: idx,
-                        added_at_unix: added_at,
-                    };
-                    if self.add_playlist_item(&pid, &entry, DuplicatePolicy::SkipIfPresent)? {
-                        report.playlist_items_imported += 1;
-                    }
-                }
+                let sub = self.import_takeout_playlist_csv(None, payload, now_unix)?;
+                merge_import_report(&mut report, sub);
             }
             ExchangeFormat::Opml
             | ExchangeFormat::MobileSubscriptionsJson
@@ -1031,11 +949,20 @@ impl Store {
                     let watched_at = item
                         .get("watchedAtUnix")
                         .and_then(serde_json::Value::as_i64)
+                        .or_else(|| {
+                            item.get("time")
+                                .and_then(serde_json::Value::as_str)
+                                .and_then(parse_iso8601_unix)
+                        })
                         .unwrap_or(now_unix);
                     let progress = item
                         .get("progressSecs")
                         .and_then(serde_json::Value::as_u64)
                         .unwrap_or(0);
+                    let thumb = Some(format!(
+                        "https://i.ytimg.com/vi/{}/hqdefault.jpg",
+                        video_id.as_str()
+                    ));
                     self.record_watch_history(&HistoryEntry {
                         video: VideoSummary {
                             id: video_id,
@@ -1045,7 +972,7 @@ impl Store {
                             duration_secs: None,
                             view_count: None,
                             published_unix: None,
-                            thumbnail_url: None,
+                            thumbnail_url: thumb,
                             kind: FeedKind::Videos,
                             is_live: false,
                             is_upcoming: false,
@@ -1218,6 +1145,11 @@ impl Store {
                     let updated = map
                         .get("updated_at_unix")
                         .and_then(serde_json::Value::as_i64)
+                        .or_else(|| {
+                            map.get("time")
+                                .and_then(serde_json::Value::as_str)
+                                .and_then(parse_iso8601_unix)
+                        })
                         .unwrap_or(now_unix);
                     (query, updated)
                 }
@@ -1490,6 +1422,738 @@ impl Store {
                 .map_err(|err| StoreError::ImportExport(err.to_string()))?;
             self.save_settings(&settings)?;
             report.settings_imported = true;
+        }
+
+        Ok(report)
+    }
+
+    /// Imports a YouTube Takeout playlist CSV (both 2-column `Video ID,Playlist Video Creation Timestamp`
+    /// and 7-column Ecclesia CSV), optionally naming the created playlist from `playlist_title`.
+    ///
+    /// # Errors
+    /// Returns [`StoreError`] on SQLite or identifier error.
+    pub fn import_takeout_playlist_csv(
+        &self,
+        playlist_title: Option<&str>,
+        payload: &str,
+        now_unix: i64,
+    ) -> Result<ImportReport, StoreError> {
+        let mut report = ImportReport::default();
+        let rows = parse_csv(payload);
+        let mut created_ids: BTreeMap<String, PlaylistId> = BTreeMap::new();
+        let default_title = playlist_title
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Imported Playlist")
+            .to_owned();
+        let default_pid = slugify_playlist_id("yt-takeout", &default_title)?;
+
+        for (idx, row) in rows.iter().enumerate() {
+            if row.is_empty() {
+                continue;
+            }
+            let col0 = row[0].trim().trim_start_matches('\u{feff}');
+            if col0.is_empty() {
+                continue;
+            }
+            if idx == 0
+                && (col0.eq_ignore_ascii_case("playlist id")
+                    || col0.eq_ignore_ascii_case("video id")
+                    || col0.eq_ignore_ascii_case("video url"))
+            {
+                continue;
+            }
+            // Support both Ecclesia 7-column playlist CSV and Google Takeout 2-column CSV
+            // (`Video ID,Playlist Video Creation Timestamp`).
+            let (pid, pl_title, vid_raw, v_title, cid_raw, cname, added_at) = if row.len() >= 7 {
+                let Ok(pid) = PlaylistId::try_new(col0) else {
+                    report.skipped_records += 1;
+                    continue;
+                };
+                (
+                    pid,
+                    row[1].trim().to_owned(),
+                    row[2].trim().to_owned(),
+                    row[3].trim().to_owned(),
+                    row[4].trim().to_owned(),
+                    row[5].trim().to_owned(),
+                    row[6]
+                        .trim()
+                        .parse::<i64>()
+                        .ok()
+                        .or_else(|| parse_iso8601_unix(row[6].trim()))
+                        .unwrap_or(now_unix),
+                )
+            } else {
+                let raw_vid = extract_video_id_from_url(col0).unwrap_or_else(|| col0.to_owned());
+                let added = row
+                    .get(1)
+                    .map(|s| s.trim())
+                    .and_then(|s| s.parse::<i64>().ok().or_else(|| parse_iso8601_unix(s)))
+                    .unwrap_or(now_unix);
+                (
+                    default_pid.clone(),
+                    default_title.clone(),
+                    raw_vid.clone(),
+                    raw_vid,
+                    "unknown-channel".to_owned(),
+                    "Unknown Channel".to_owned(),
+                    added,
+                )
+            };
+
+            let Ok(video_id) = VideoId::try_new(&vid_raw) else {
+                report.skipped_records += 1;
+                continue;
+            };
+            let thumb = Some(format!(
+                "https://i.ytimg.com/vi/{}/hqdefault.jpg",
+                video_id.as_str()
+            ));
+            if !created_ids.contains_key(pid.as_str()) {
+                if self.get_playlist(&pid)?.is_none() {
+                    self.create_playlist(&PlaylistSummary {
+                        id: pid.clone(),
+                        title: pl_title,
+                        description: "Imported from YouTube export.".to_owned(),
+                        item_count: 0,
+                        thumbnail_url: thumb.clone(),
+                        is_local: true,
+                        is_protected: false,
+                        updated_at_unix: now_unix,
+                    })?;
+                    report.playlists_imported += 1;
+                }
+                created_ids.insert(pid.as_str().to_owned(), pid.clone());
+            }
+            let channel_id = match ChannelId::try_new(&cid_raw) {
+                Ok(id) => id,
+                Err(_) => fallback_channel_id()?,
+            };
+            let entry = PlaylistEntry {
+                entry_id: format!("csv-{}-{idx}-{}", pid.as_str(), video_id.as_str()),
+                video: VideoSummary {
+                    id: video_id,
+                    title: v_title,
+                    channel_id,
+                    channel_name: cname,
+                    duration_secs: None,
+                    view_count: None,
+                    published_unix: None,
+                    thumbnail_url: thumb,
+                    kind: FeedKind::Videos,
+                    is_live: false,
+                    is_upcoming: false,
+                },
+                position: idx,
+                added_at_unix: added_at,
+            };
+            if self.add_playlist_item(&pid, &entry, DuplicatePolicy::SkipIfPresent)? {
+                report.playlist_items_imported += 1;
+            }
+        }
+        Ok(report)
+    }
+
+    /// Imports Google Takeout's default HTML `watch-history.html` file cleanly without external
+    /// HTML parser dependencies.
+    ///
+    /// # Errors
+    /// Returns [`StoreError`] on SQLite error.
+    pub fn import_watch_history_html(
+        &self,
+        html: &str,
+        now_unix: i64,
+    ) -> Result<ImportReport, StoreError> {
+        let mut report = ImportReport::default();
+        let mut rest = html;
+        let mut seq = 0i64;
+        while let Some(href_pos) = rest.find("href=\"") {
+            let after_href = &rest[href_pos + 6..];
+            let Some(quote_end) = after_href.find('"') else {
+                break;
+            };
+            let url = &after_href[..quote_end];
+            let after_url = &after_href[quote_end + 1..];
+            if let Some(vid_raw) = extract_video_id_from_url(url)
+                && let Ok(video_id) = VideoId::try_new(&vid_raw)
+            {
+                let title = if let Some(gt) = after_url.find('>') {
+                    let body = &after_url[gt + 1..];
+                    if let Some(close) = body.find("</a>") {
+                        let decoded = decode_basic_html_entities(body[..close].trim());
+                        if decoded.is_empty() || decoded.starts_with("http") {
+                            video_id.as_str().to_owned()
+                        } else {
+                            decoded
+                        }
+                    } else {
+                        video_id.as_str().to_owned()
+                    }
+                } else {
+                    video_id.as_str().to_owned()
+                };
+                let channel_id = fallback_channel_id()?;
+                let thumb = Some(format!(
+                    "https://i.ytimg.com/vi/{}/hqdefault.jpg",
+                    video_id.as_str()
+                ));
+                self.record_watch_history(&HistoryEntry {
+                    video: VideoSummary {
+                        id: video_id,
+                        title,
+                        channel_id,
+                        channel_name: "YouTube".to_owned(),
+                        duration_secs: None,
+                        view_count: None,
+                        published_unix: None,
+                        thumbnail_url: thumb,
+                        kind: FeedKind::Videos,
+                        is_live: false,
+                        is_upcoming: false,
+                    },
+                    progress_secs: 0,
+                    watched_at_unix: now_unix.saturating_sub(seq),
+                    last_playlist_id: None,
+                })?;
+                seq += 1;
+                report.history_imported += 1;
+            }
+            rest = after_url;
+        }
+        Ok(report)
+    }
+
+    /// Auto-detects and imports newline-delimited JSON (`.db` / `.ndjson`) backup files containing
+    /// profiles/subscriptions, playlists, watch history, or mixed records.
+    ///
+    /// # Errors
+    /// Returns [`StoreError`] on SQLite error.
+    pub fn import_auto_ndjson_db(
+        &self,
+        profile_id: &ProfileId,
+        payload: &str,
+        now_unix: i64,
+    ) -> Result<ImportReport, StoreError> {
+        let mut sub_lines = String::new();
+        let mut pl_lines = String::new();
+        let mut hist_lines = String::new();
+        let mut skipped = 0usize;
+
+        for line in payload.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            let Ok(val) = serde_json::from_str::<serde_json::Value>(line) else {
+                skipped += 1;
+                continue;
+            };
+            if val.get("playlistName").is_some() {
+                pl_lines.push_str(line);
+                pl_lines.push('\n');
+            } else if val.get("subscriptions").is_some() {
+                sub_lines.push_str(line);
+                sub_lines.push('\n');
+            } else if val.get("videoId").is_some() {
+                hist_lines.push_str(line);
+                hist_lines.push('\n');
+            } else {
+                skipped += 1;
+            }
+        }
+
+        let mut report = ImportReport {
+            skipped_records: skipped,
+            ..ImportReport::default()
+        };
+        if !sub_lines.is_empty() {
+            merge_import_report(
+                &mut report,
+                self.import_subscriptions(
+                    profile_id,
+                    ExchangeFormat::NdjsonDb,
+                    &sub_lines,
+                    now_unix,
+                )?,
+            );
+        }
+        if !pl_lines.is_empty() {
+            merge_import_report(
+                &mut report,
+                self.import_playlists(ExchangeFormat::NdjsonDb, &pl_lines, now_unix)?,
+            );
+        }
+        if !hist_lines.is_empty() {
+            merge_import_report(
+                &mut report,
+                self.import_history(ExchangeFormat::NdjsonDb, &hist_lines, now_unix)?,
+            );
+        }
+        Ok(report)
+    }
+
+    /// Universal YouTube / Google Takeout importer supporting full Takeout `.zip` archives as well
+    /// as individual `subscriptions.csv`, playlist `.csv`, `watch-history.json`, `watch-history.html`,
+    /// `search-history.json`, `.opml`/`.xml`, and `.db`/`.ndjson` files.
+    ///
+    /// # Errors
+    /// Returns [`StoreError::ImportExport`] if the file is unreadable, unsafe, or unsupported.
+    pub fn import_youtube_export_bytes(
+        &self,
+        profile_id: &ProfileId,
+        file_name: &str,
+        bytes: &[u8],
+        now_unix: i64,
+    ) -> Result<ImportReport, StoreError> {
+        let lower_name = file_name.to_ascii_lowercase();
+        let is_zip = bytes.len() >= 4 && &bytes[..4] == b"PK\x03\x04";
+        if is_zip || lower_name.ends_with(".zip") {
+            return self.import_youtube_takeout_zip(profile_id, bytes, now_unix);
+        }
+
+        let text = std::str::from_utf8(bytes)
+            .map_err(|err| StoreError::ImportExport(format!("file is not valid UTF-8: {err}")))?;
+        let trimmed = text.trim_start_matches('\u{feff}').trim();
+        if trimmed.is_empty() {
+            return Err(StoreError::ImportExport(
+                "selected YouTube export file is empty".to_owned(),
+            ));
+        }
+
+        if lower_name.ends_with(".opml")
+            || lower_name.ends_with(".xml")
+            || trimmed.starts_with("<?xml")
+            || trimmed.starts_with("<opml")
+        {
+            return self.import_subscriptions(profile_id, ExchangeFormat::Opml, trimmed, now_unix);
+        }
+        if lower_name.ends_with(".html")
+            || lower_name.ends_with(".htm")
+            || trimmed.starts_with("<!DOCTYPE")
+            || trimmed.starts_with("<html")
+        {
+            return self.import_watch_history_html(trimmed, now_unix);
+        }
+        if lower_name.ends_with(".db") || lower_name.ends_with(".ndjson") {
+            return self.import_auto_ndjson_db(profile_id, trimmed, now_unix);
+        }
+        if lower_name.ends_with(".csv") {
+            let first_line = trimmed.lines().next().unwrap_or("").to_ascii_lowercase();
+            if first_line.contains("channel id") || first_line.contains("channel url") {
+                return self.import_subscriptions(
+                    profile_id,
+                    ExchangeFormat::TakeoutCsv,
+                    trimmed,
+                    now_unix,
+                );
+            }
+            let pl_title = playlist_title_from_filename(file_name);
+            return self.import_takeout_playlist_csv(pl_title.as_deref(), trimmed, now_unix);
+        }
+
+        // JSON auto-detection (Takeout watch-history.json, search-history.json, subscriptions,
+        // portable Ecclesia JSON, or NDJSON saved with a .json extension).
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
+            if let Some(obj) = val.as_object() {
+                if let Some(fmt) = obj.get("format").and_then(serde_json::Value::as_str) {
+                    if fmt == "ecclesia-tube-subscriptions" {
+                        return self.import_subscriptions(
+                            profile_id,
+                            ExchangeFormat::PortableJson,
+                            trimmed,
+                            now_unix,
+                        );
+                    }
+                    if fmt == "ecclesia-tube-playlists" {
+                        return self.import_playlists(
+                            ExchangeFormat::PortableJson,
+                            trimmed,
+                            now_unix,
+                        );
+                    }
+                    if fmt == "ecclesia-tube-history" {
+                        return self.import_history(
+                            ExchangeFormat::PortableJson,
+                            trimmed,
+                            now_unix,
+                        );
+                    }
+                    if fmt == "ecclesia-tube-search-history" {
+                        return self.import_search_history_json(trimmed, now_unix);
+                    }
+                }
+                if obj.get("subscriptions").is_some() {
+                    return self
+                        .import_subscriptions(
+                            profile_id,
+                            ExchangeFormat::MobileSubscriptionsJson,
+                            trimmed,
+                            now_unix,
+                        )
+                        .or_else(|_| {
+                            self.import_subscriptions(
+                                profile_id,
+                                ExchangeFormat::TakeoutJson,
+                                trimmed,
+                                now_unix,
+                            )
+                        });
+                }
+            }
+            if let Some(arr) = val.as_array() {
+                if let Some(first) = arr.first() {
+                    let title = first
+                        .get("title")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("");
+                    let title_url = first
+                        .get("titleUrl")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("");
+                    if title.starts_with("Searched for ") || title_url.contains("search_query=") {
+                        return self.import_search_history_json(trimmed, now_unix);
+                    }
+                    if first.get("titleUrl").is_some() || title.starts_with("Watched ") {
+                        return self.import_history(ExchangeFormat::TakeoutJson, trimmed, now_unix);
+                    }
+                    if first.pointer("/snippet/resourceId/channelId").is_some()
+                        || first.get("channel_id").is_some()
+                    {
+                        return self.import_subscriptions(
+                            profile_id,
+                            ExchangeFormat::TakeoutJson,
+                            trimmed,
+                            now_unix,
+                        );
+                    }
+                }
+                if lower_name.contains("search") {
+                    return self.import_search_history_json(trimmed, now_unix);
+                }
+                if lower_name.contains("history") {
+                    return self.import_history(ExchangeFormat::TakeoutJson, trimmed, now_unix);
+                }
+                return self.import_subscriptions(
+                    profile_id,
+                    ExchangeFormat::TakeoutJson,
+                    trimmed,
+                    now_unix,
+                );
+            }
+        }
+
+        // Fallback: NDJSON lines stored in a `.json` or `.txt` file.
+        let ndjson_rep = self.import_auto_ndjson_db(profile_id, trimmed, now_unix)?;
+        if ndjson_rep.subscriptions_imported > 0
+            || ndjson_rep.playlists_imported > 0
+            || ndjson_rep.history_imported > 0
+        {
+            return Ok(ndjson_rep);
+        }
+        Err(StoreError::ImportExport(
+            "unrecognized YouTube export format; select a Google Takeout .zip, subscriptions.csv, playlist .csv, watch-history.json/.html, search-history.json, or .opml file".to_owned(),
+        ))
+    }
+
+    fn import_youtube_takeout_zip(
+        &self,
+        profile_id: &ProfileId,
+        archive_bytes: &[u8],
+        now_unix: i64,
+    ) -> Result<ImportReport, StoreError> {
+        let mut archive = ZipArchive::new(Cursor::new(archive_bytes))
+            .map_err(|err| StoreError::ImportExport(format!("invalid ZIP archive: {err}")))?;
+        if archive.len() > MAX_EXTERNAL_ZIP_ENTRIES {
+            return Err(StoreError::ImportExport(
+                "Takeout ZIP contains more entries than the safe import limit".to_owned(),
+            ));
+        }
+
+        let mut report = ImportReport::default();
+        let mut total_read = 0u64;
+        let mut matched_any = false;
+        let mut watch_history_json_imported = false;
+        let mut pending_watch_html: Option<String> = None;
+
+        for idx in 0..archive.len() {
+            let mut entry = archive
+                .by_index(idx)
+                .map_err(|err| StoreError::ImportExport(err.to_string()))?;
+            let raw_name = entry
+                .name()
+                .map_err(|err| StoreError::ImportExport(err.to_string()))?
+                .into_owned();
+            let norm = raw_name.replace('\\', "/");
+            if norm.ends_with('/') || norm.contains("..") || norm.starts_with('/') {
+                continue;
+            }
+            let lower = norm.to_ascii_lowercase();
+            let file_only = lower.rsplit('/').next().unwrap_or("");
+            let is_relevant = file_only == "subscriptions.csv"
+                || file_only == "subscriptions.json"
+                || file_only == "subscriptions.opml"
+                || file_only == "watch-history.json"
+                || file_only == "watch-history.html"
+                || file_only == "search-history.json"
+                || (lower.contains("/playlists/") && file_only.ends_with(".csv"));
+            if !is_relevant {
+                continue;
+            }
+            // Skip Google Takeout's playlist metadata index file (`playlists.csv` with Playlist ID/Title
+            // metadata rather than Video IDs) while importing every actual playlist videos CSV.
+            if lower.contains("/playlists/") && file_only == "playlists.csv" {
+                continue;
+            }
+
+            total_read = total_read.saturating_add(entry.size());
+            if total_read > MAX_EXTERNAL_ZIP_TEXT_BYTES {
+                return Err(StoreError::ImportExport(
+                    "Takeout ZIP text entries exceed maximum safe import size".to_owned(),
+                ));
+            }
+            let mut text = String::new();
+            if entry.read_to_string(&mut text).is_err() {
+                report.skipped_records += 1;
+                continue;
+            }
+            let trimmed = text.trim_start_matches('\u{feff}').trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+
+            matched_any = true;
+            if file_only == "subscriptions.csv" {
+                merge_import_report(
+                    &mut report,
+                    self.import_subscriptions(
+                        profile_id,
+                        ExchangeFormat::TakeoutCsv,
+                        trimmed,
+                        now_unix,
+                    )?,
+                );
+            } else if file_only == "subscriptions.json" {
+                merge_import_report(
+                    &mut report,
+                    self.import_subscriptions(
+                        profile_id,
+                        ExchangeFormat::TakeoutJson,
+                        trimmed,
+                        now_unix,
+                    )?,
+                );
+            } else if file_only == "subscriptions.opml" {
+                merge_import_report(
+                    &mut report,
+                    self.import_subscriptions(profile_id, ExchangeFormat::Opml, trimmed, now_unix)?,
+                );
+            } else if file_only == "watch-history.json" {
+                merge_import_report(
+                    &mut report,
+                    self.import_history(ExchangeFormat::TakeoutJson, trimmed, now_unix)?,
+                );
+                watch_history_json_imported = true;
+            } else if file_only == "watch-history.html" {
+                pending_watch_html = Some(trimmed.to_owned());
+            } else if file_only == "search-history.json" {
+                merge_import_report(
+                    &mut report,
+                    self.import_search_history_json(trimmed, now_unix)?,
+                );
+            } else if lower.contains("/playlists/") && file_only.ends_with(".csv") {
+                let raw_leaf = norm.rsplit('/').next().unwrap_or(&norm);
+                let pl_title = playlist_title_from_filename(raw_leaf);
+                merge_import_report(
+                    &mut report,
+                    self.import_takeout_playlist_csv(pl_title.as_deref(), trimmed, now_unix)?,
+                );
+            }
+        }
+
+        if !watch_history_json_imported && let Some(html) = pending_watch_html {
+            merge_import_report(
+                &mut report,
+                self.import_watch_history_html(&html, now_unix)?,
+            );
+        }
+
+        if !matched_any {
+            return Err(StoreError::ImportExport(
+                "no YouTube Takeout data files (subscriptions.csv, playlists/*.csv, watch-history.json/.html, search-history.json) were found in this ZIP archive".to_owned(),
+            ));
+        }
+        Ok(report)
+    }
+
+    /// Imports a FreeShow export (`.project` ZIP bundle, standalone `.project` JSON, `.show`,
+    /// `.shows`, `.zip`, or `.json`) by extracting all embedded YouTube media items into
+    /// persistent local playlists.
+    ///
+    /// # Errors
+    /// Returns [`StoreError::ImportExport`] if the export cannot be parsed or contains no YouTube links.
+    pub fn import_freeshow_export_bytes(
+        &self,
+        file_name: &str,
+        bytes: &[u8],
+        now_unix: i64,
+    ) -> Result<ImportReport, StoreError> {
+        let mut parsed_docs: Vec<(String, serde_json::Value)> = Vec::new();
+        let is_zip = bytes.len() >= 4 && &bytes[..4] == b"PK\x03\x04";
+
+        if is_zip {
+            let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|err| {
+                StoreError::ImportExport(format!("invalid FreeShow ZIP bundle: {err}"))
+            })?;
+            if archive.len() > MAX_EXTERNAL_ZIP_ENTRIES {
+                return Err(StoreError::ImportExport(
+                    "FreeShow archive contains too many entries".to_owned(),
+                ));
+            }
+            let mut total_read = 0u64;
+            for idx in 0..archive.len() {
+                let mut entry = archive
+                    .by_index(idx)
+                    .map_err(|err| StoreError::ImportExport(err.to_string()))?;
+                let raw_name = entry
+                    .name()
+                    .map_err(|err| StoreError::ImportExport(err.to_string()))?
+                    .into_owned();
+                let norm = raw_name.replace('\\', "/");
+                if norm.ends_with('/') || norm.contains("..") || norm.starts_with('/') {
+                    continue;
+                }
+                let lower = norm.to_ascii_lowercase();
+                if !(lower.ends_with(".json")
+                    || lower.ends_with(".show")
+                    || lower.ends_with(".shows")
+                    || lower.ends_with(".project"))
+                {
+                    continue;
+                }
+                total_read = total_read.saturating_add(entry.size());
+                if total_read > MAX_EXTERNAL_ZIP_TEXT_BYTES {
+                    return Err(StoreError::ImportExport(
+                        "FreeShow JSON entries exceed maximum safe import size".to_owned(),
+                    ));
+                }
+                let mut text = String::new();
+                if entry.read_to_string(&mut text).is_ok()
+                    && let Ok(val) = serde_json::from_str::<serde_json::Value>(
+                        text.trim_start_matches('\u{feff}').trim(),
+                    )
+                {
+                    let label = norm.rsplit('/').next().unwrap_or(&norm).to_owned();
+                    parsed_docs.push((label, val));
+                }
+            }
+        } else {
+            let text = std::str::from_utf8(bytes).map_err(|err| {
+                StoreError::ImportExport(format!("FreeShow file is not valid UTF-8: {err}"))
+            })?;
+            let val: serde_json::Value = serde_json::from_str(
+                text.trim_start_matches('\u{feff}').trim(),
+            )
+            .map_err(|err| StoreError::ImportExport(format!("invalid FreeShow JSON: {err}")))?;
+            parsed_docs.push((file_name.to_owned(), val));
+        }
+
+        if parsed_docs.is_empty() {
+            return Err(StoreError::ImportExport(
+                "no readable FreeShow JSON data (.project / .show / data.json) found".to_owned(),
+            ));
+        }
+
+        let mut report = ImportReport::default();
+        let mut total_found = 0usize;
+        let fallback_base =
+            playlist_title_from_filename(file_name).unwrap_or_else(|| "FreeShow Import".to_owned());
+
+        for (doc_name, doc) in parsed_docs {
+            let mut items: Vec<(String, Option<String>)> = Vec::new();
+            let mut seen: BTreeSet<String> = BTreeSet::new();
+            collect_freeshow_youtube_items(&doc, &mut seen, &mut items);
+            if items.is_empty() {
+                continue;
+            }
+            total_found += items.len();
+
+            let raw_title = doc
+                .pointer("/project/name")
+                .and_then(serde_json::Value::as_str)
+                .or_else(|| doc.get("name").and_then(serde_json::Value::as_str))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .or_else(|| {
+                    if doc_name.eq_ignore_ascii_case("data.json") {
+                        Some(fallback_base.clone())
+                    } else {
+                        playlist_title_from_filename(&doc_name)
+                    }
+                })
+                .unwrap_or_else(|| fallback_base.clone());
+            let title = if raw_title.to_ascii_lowercase().starts_with("freeshow") {
+                raw_title
+            } else {
+                format!("FreeShow: {raw_title}")
+            };
+            let pid = slugify_playlist_id("freeshow", &title)?;
+            let first_thumb = items
+                .first()
+                .map(|(vid, _)| format!("https://i.ytimg.com/vi/{vid}/hqdefault.jpg"));
+
+            if self.get_playlist(&pid)?.is_none() {
+                self.create_playlist(&PlaylistSummary {
+                    id: pid.clone(),
+                    title,
+                    description: "Imported from FreeShow export.".to_owned(),
+                    item_count: 0,
+                    thumbnail_url: first_thumb,
+                    is_local: true,
+                    is_protected: false,
+                    updated_at_unix: now_unix,
+                })?;
+                report.playlists_imported += 1;
+            }
+
+            let channel_id = fallback_channel_id()?;
+            for (idx, (vid, label_opt)) in items.into_iter().enumerate() {
+                let Ok(video_id) = VideoId::try_new(&vid) else {
+                    report.skipped_records += 1;
+                    continue;
+                };
+                let thumb = Some(format!(
+                    "https://i.ytimg.com/vi/{}/hqdefault.jpg",
+                    video_id.as_str()
+                ));
+                let video_title = label_opt
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| format!("YouTube Video {}", video_id.as_str()));
+                let entry = PlaylistEntry {
+                    entry_id: format!("freeshow-{}-{idx}-{}", pid.as_str(), video_id.as_str()),
+                    video: VideoSummary {
+                        id: video_id,
+                        title: video_title,
+                        channel_id: channel_id.clone(),
+                        channel_name: "FreeShow Media".to_owned(),
+                        duration_secs: None,
+                        view_count: None,
+                        published_unix: None,
+                        thumbnail_url: thumb,
+                        kind: FeedKind::Videos,
+                        is_live: false,
+                        is_upcoming: false,
+                    },
+                    position: idx,
+                    added_at_unix: now_unix,
+                };
+                if self.add_playlist_item(&pid, &entry, DuplicatePolicy::SkipIfPresent)? {
+                    report.playlist_items_imported += 1;
+                }
+            }
+        }
+
+        if total_found == 0 {
+            return Err(StoreError::ImportExport(
+                "no YouTube video links or IDs were found inside this FreeShow export".to_owned(),
+            ));
         }
 
         Ok(report)
@@ -1775,24 +2439,229 @@ fn extract_channel_id_from_url(url: &str) -> Option<String> {
 
 fn extract_video_id_from_url(url: &str) -> Option<String> {
     if let Some((_, tail)) = url.split_once("v=") {
-        let token = tail.split(['&', '#', ' ']).next().unwrap_or("").trim();
+        let token = tail
+            .split(['&', '#', ' ', '"', '\'', '<', '>'])
+            .next()
+            .unwrap_or("")
+            .trim();
         if !token.is_empty() {
             return Some(token.to_owned());
         }
     }
-    if let Some((_, tail)) = url.split_once("youtu.be/") {
-        let token = tail.split(['/', '?', '#', ' ']).next().unwrap_or("").trim();
-        if !token.is_empty() {
-            return Some(token.to_owned());
-        }
-    }
-    if let Some((_, tail)) = url.split_once("/shorts/") {
-        let token = tail.split(['/', '?', '#', ' ']).next().unwrap_or("").trim();
-        if !token.is_empty() {
-            return Some(token.to_owned());
+    for marker in ["youtu.be/", "/shorts/", "/embed/", "/live/"] {
+        if let Some((_, tail)) = url.split_once(marker) {
+            let token = tail
+                .split(['/', '?', '&', '#', ' ', '"', '\'', '<', '>'])
+                .next()
+                .unwrap_or("")
+                .trim();
+            if !token.is_empty() {
+                return Some(token.to_owned());
+            }
         }
     }
     None
+}
+
+fn merge_import_report(dst: &mut ImportReport, src: ImportReport) {
+    dst.profiles_imported += src.profiles_imported;
+    dst.folders_imported += src.folders_imported;
+    dst.subscriptions_imported += src.subscriptions_imported;
+    dst.overrides_imported += src.overrides_imported;
+    dst.playlists_imported += src.playlists_imported;
+    dst.playlist_items_imported += src.playlist_items_imported;
+    dst.history_imported += src.history_imported;
+    dst.search_history_imported += src.search_history_imported;
+    dst.study_notes_imported += src.study_notes_imported;
+    dst.saved_searches_imported += src.saved_searches_imported;
+    dst.settings_imported = dst.settings_imported || src.settings_imported;
+    dst.skipped_records += src.skipped_records;
+}
+
+fn playlist_title_from_filename(file_name: &str) -> Option<String> {
+    let leaf = file_name
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(file_name)
+        .trim();
+    let stem = leaf
+        .rsplit_once('.')
+        .map_or(leaf, |(before, _)| before)
+        .trim();
+    let cleaned = stem
+        .strip_suffix("-videos")
+        .or_else(|| stem.strip_suffix("_videos"))
+        .unwrap_or(stem)
+        .trim();
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned.to_owned())
+    }
+}
+
+fn slugify_playlist_id(prefix: &str, raw_title: &str) -> Result<PlaylistId, StoreError> {
+    let mut slug = String::with_capacity(prefix.len() + raw_title.len() + 2);
+    slug.push_str(prefix);
+    slug.push('-');
+    let mut prev_dash = true;
+    for ch in raw_title.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !prev_dash {
+            slug.push('-');
+            prev_dash = true;
+        }
+        if slug.len() >= 80 {
+            break;
+        }
+    }
+    while slug.ends_with('-') {
+        slug.pop();
+    }
+    if slug == prefix {
+        slug.push_str("-imported");
+    }
+    Ok(PlaylistId::try_new(slug)?)
+}
+
+/// Parses an ISO-8601 UTC/offset timestamp (such as `"2024-03-25T20:42:08+00:00"` or
+/// `"2026-07-24T12:34:56.000Z"`) into Unix epoch seconds without external date crates.
+fn parse_iso8601_unix(raw: &str) -> Option<i64> {
+    let trimmed = raw.trim();
+    if trimmed.len() < 19 {
+        return None;
+    }
+    let bytes = trimmed.as_bytes();
+    if bytes[4] != b'-' || bytes[7] != b'-' || (bytes[10] != b'T' && bytes[10] != b' ') {
+        return None;
+    }
+    if bytes[13] != b':' || bytes[16] != b':' {
+        return None;
+    }
+    let year: i64 = trimmed[0..4].parse().ok()?;
+    let month: i64 = trimmed[5..7].parse().ok()?;
+    let day: i64 = trimmed[8..10].parse().ok()?;
+    let hour: i64 = trimmed[11..13].parse().ok()?;
+    let min: i64 = trimmed[14..16].parse().ok()?;
+    let sec: i64 = trimmed[17..19].parse().ok()?;
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || min > 59 || sec > 60 {
+        return None;
+    }
+    // Howard Hinnant civil date to days since 1970-01-01.
+    let y = year - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = month + if month > 2 { -3 } else { 9 };
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let mut unix = days * 86_400 + hour * 3_600 + min * 60 + sec;
+
+    // Optional fractional seconds and timezone offset (`Z`, `+HH:MM`, `-HH:MM`).
+    let mut tz = &trimmed[19..];
+    if let Some(after_dot) = tz.strip_prefix('.') {
+        let non_digit = after_dot
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(after_dot.len());
+        tz = &after_dot[non_digit..];
+    }
+    if let Some(sign_rest) = tz.strip_prefix('+').or_else(|| tz.strip_prefix('-')) {
+        let sign: i64 = if tz.starts_with('+') { 1 } else { -1 };
+        let clean: String = sign_rest.chars().filter(|c| *c != ':').collect();
+        if clean.len() >= 4
+            && let (Ok(oh), Ok(om)) = (clean[0..2].parse::<i64>(), clean[2..4].parse::<i64>())
+        {
+            unix -= sign * (oh * 3_600 + om * 60);
+        }
+    }
+    Some(unix)
+}
+
+fn decode_basic_html_entities(raw: &str) -> String {
+    raw.replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+}
+
+fn is_plausible_youtube_video_id(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    trimmed.len() == 11
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn collect_freeshow_youtube_items(
+    node: &serde_json::Value,
+    seen: &mut BTreeSet<String>,
+    out: &mut Vec<(String, Option<String>)>,
+) {
+    match node {
+        serde_json::Value::Object(map) => {
+            let item_type = map
+                .get("type")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let label = map
+                .get("name")
+                .or_else(|| map.get("title"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.starts_with("http"))
+                .map(str::to_owned);
+
+            // FreeShow explicit YouTube media nodes (`{"type": "youtube", "id": "<videoId or URL>", "name": "..."}`).
+            if item_type == "youtube" {
+                for key in ["id", "src", "url", "path", "videoId"] {
+                    if let Some(raw) = map.get(key).and_then(serde_json::Value::as_str) {
+                        let vid = extract_video_id_from_url(raw).or_else(|| {
+                            is_plausible_youtube_video_id(raw).then(|| raw.trim().to_owned())
+                        });
+                        if let Some(v) = vid
+                            && seen.insert(v.clone())
+                        {
+                            out.push((v, label.clone()));
+                        }
+                    }
+                }
+            }
+
+            // Any string field containing a YouTube watch / short / embed / live URL.
+            for val in map.values() {
+                if let Some(s) = val.as_str()
+                    && (s.contains("youtube.com") || s.contains("youtu.be/"))
+                    && let Some(vid) = extract_video_id_from_url(s)
+                    && seen.insert(vid.clone())
+                {
+                    out.push((vid, label.clone()));
+                }
+            }
+
+            for val in map.values() {
+                collect_freeshow_youtube_items(val, seen, out);
+            }
+        }
+        serde_json::Value::Array(arr) => {
+            for item in arr {
+                collect_freeshow_youtube_items(item, seen, out);
+            }
+        }
+        serde_json::Value::String(s) => {
+            if (s.contains("youtube.com") || s.contains("youtu.be/"))
+                && let Some(vid) = extract_video_id_from_url(s)
+                && seen.insert(vid.clone())
+            {
+                out.push((vid, None));
+            }
+        }
+        _ => {}
+    }
 }
 
 fn write_zip_json<W: Write + std::io::Seek, T: Serialize>(

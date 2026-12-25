@@ -5,6 +5,7 @@
 mod cache;
 pub mod innertube_extra;
 pub mod innertube_player;
+pub mod multi_platform;
 pub mod piped_client;
 pub mod proxy;
 pub mod proxy_instance;
@@ -27,6 +28,7 @@ pub use innertube_extra::{
     parse_innertube_live_chat_json, parse_innertube_playlists_json,
     parse_innertube_playlists_page_json, parse_innertube_posts_page_json,
     parse_innertube_remote_playlist_page_json, parse_innertube_video_grid_json,
+    parse_relative_time_unix,
 };
 pub use innertube_player::{
     DEFAULT_INNERTUBE_BASE_URL, DirectClientKind, DirectInnerTubePlayer, DirectPlayerMetadata,
@@ -34,6 +36,12 @@ pub use innertube_player::{
     StreamProbeTarget, VISIONOS_USER_AGENT, compute_mid_stream_probe_offset,
     details_from_direct_metadata, merge_direct_metadata_into_details, parse_innertube_player_json,
     parse_storyboard_spec,
+};
+pub use multi_platform::{
+    UniversalMediaResult, build_direct_stream_result, extract_universal_media,
+    extract_youtube_video_id, parse_dailymotion_metadata_json,
+    parse_internet_archive_metadata_json, parse_odysee_page, parse_peertube_video_json,
+    parse_podcast_feed_xml, parse_vimeo_config_json,
 };
 pub use piped_client::{
     PipedInstanceClient, parse_piped_channel_json, parse_piped_comments_json,
@@ -1887,7 +1895,29 @@ mod tests {
         assert_eq!(vpage.items[0].video.channel_name, "Creator Name");
         assert_eq!(vpage.items[0].video.duration_secs, Some(6310));
         assert_eq!(vpage.items[0].video.view_count, Some(2_800));
+        assert!(vpage.items[0].video.published_unix.is_some());
         assert_eq!(vpage.continuation.as_deref(), Some("tok_videos_page_2"));
+
+        // Relative timestamp parser produces deterministic chronological ordering across channels
+        let now = 1_800_000_000_i64;
+        assert_eq!(parse_relative_time_unix("just now", now), Some(now));
+        assert_eq!(
+            parse_relative_time_unix("3 hours ago", now),
+            Some(now - 3 * 3_600)
+        );
+        assert_eq!(
+            parse_relative_time_unix("Streamed 1 day ago", now),
+            Some(now - 86_400)
+        );
+        assert_eq!(
+            parse_relative_time_unix("2 weeks ago", now),
+            Some(now - 14 * 86_400)
+        );
+        assert_eq!(
+            parse_relative_time_unix("1 month ago", now),
+            Some(now - 30 * 86_400)
+        );
+        assert_eq!(parse_relative_time_unix("2.8K views", now), None);
 
         // 2. Channel Shorts shortsLockupViewModel + continuation
         let shorts_json = serde_json::json!({
@@ -1976,6 +2006,12 @@ mod tests {
                                                                     "collectionThumbnailViewModel": {
                                                                         "primaryThumbnail": {
                                                                             "thumbnailViewModel": {
+                                                                                "image": {
+                                                                                    "sources": [
+                                                                                        { "url": "https://i.ytimg.com/vi/plCover0001/mqdefault.jpg" },
+                                                                                        { "url": "https://i.ytimg.com/vi/plCover0001/hqdefault.jpg" }
+                                                                                    ]
+                                                                                },
                                                                                 "overlays": [{
                                                                                     "thumbnailOverlayBadgeViewModel": {
                                                                                         "thumbnailBadges": [{
@@ -2013,6 +2049,15 @@ mod tests {
                                                                         }
                                                                     }
                                                                 },
+                                                                "rendererContext": {
+                                                                    "commandContext": {
+                                                                        "onTap": {
+                                                                            "innertubeCommand": {
+                                                                                "watchEndpoint": { "videoId": "podCover001" }
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                },
                                                                 "metadata": {
                                                                     "lockupMetadataViewModel": {
                                                                         "title": { "content": "Full Podcast Archive" }
@@ -2044,8 +2089,16 @@ mod tests {
         assert_eq!(ppage.items.len(), 2);
         assert_eq!(ppage.items[0].id.as_str(), "PLVflNnaHsFWQ");
         assert_eq!(ppage.items[0].item_count, 5);
+        assert_eq!(
+            ppage.items[0].thumbnail_url.as_deref(),
+            Some("https://i.ytimg.com/vi/plCover0001/hqdefault.jpg")
+        );
         assert_eq!(ppage.items[1].id.as_str(), "PLrAXtmErZgOdP");
         assert_eq!(ppage.items[1].item_count, 452);
+        assert_eq!(
+            ppage.items[1].thumbnail_url.as_deref(),
+            Some("https://i.ytimg.com/vi/podCover001/hqdefault.jpg")
+        );
         assert_eq!(ppage.continuation.as_deref(), Some("tok_pl_2"));
 
         // 4. Remote Playlist (VL<playlistId>) 2026 pageHeaderRenderer + lockupViewModel
@@ -2056,6 +2109,13 @@ mod tests {
                     "pageTitle": "Conference 2026 Series",
                     "content": {
                         "pageHeaderViewModel": {
+                            "heroImage": {
+                                "contentPreviewImageViewModel": {
+                                    "image": {
+                                        "sources": [{ "url": "https://i.ytimg.com/vi/nxrZ6Ybtyog/hqdefault.jpg" }]
+                                    }
+                                }
+                            },
                             "metadata": {
                                 "contentMetadataViewModel": {
                                     "metadataRows": [
@@ -2106,6 +2166,10 @@ mod tests {
             .expect("remote playlist page");
         assert_eq!(rpl.summary.title, "Conference 2026 Series");
         assert_eq!(rpl.summary.item_count, 5);
+        assert_eq!(
+            rpl.summary.thumbnail_url.as_deref(),
+            Some("https://i.ytimg.com/vi/nxrZ6Ybtyog/hqdefault.jpg")
+        );
         assert_eq!(rpl.entries.len(), 1);
         assert_eq!(rpl.entries[0].video.channel_name, "Creator Name");
 

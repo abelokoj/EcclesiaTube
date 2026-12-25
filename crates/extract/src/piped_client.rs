@@ -694,6 +694,14 @@ pub fn parse_piped_playlist_json(
         .and_then(|v| usize::try_from(v).ok())
         .unwrap_or(entries.len());
 
+    let thumbnail_url = root
+        .get("thumbnailUrl")
+        .or_else(|| root.get("thumbnail"))
+        .and_then(Value::as_str)
+        .map(normalize_thumbnail_url)
+        .filter(|u| !u.is_empty())
+        .or_else(|| entries.first().and_then(|e| e.video.thumbnail_url.clone()));
+
     let summary = PlaylistSummary {
         id: fallback_id.clone(),
         title: root
@@ -707,6 +715,7 @@ pub fn parse_piped_playlist_json(
             .unwrap_or_default()
             .to_owned(),
         item_count: count,
+        thumbnail_url,
         is_local: false,
         is_protected: false,
         updated_at_unix: 0,
@@ -906,11 +915,18 @@ fn map_piped_playlist_item(v: &Value) -> Option<PlaylistSummary> {
         .and_then(Value::as_i64)
         .and_then(|n| usize::try_from(n).ok())
         .unwrap_or(0);
+    let thumbnail_url = v
+        .get("thumbnail")
+        .or_else(|| v.get("thumbnailUrl"))
+        .and_then(Value::as_str)
+        .map(normalize_thumbnail_url)
+        .filter(|u| !u.is_empty());
     Some(PlaylistSummary {
         id,
         title,
         description: String::new(),
         item_count: count,
+        thumbnail_url,
         is_local: false,
         is_protected: false,
         updated_at_unix: 0,

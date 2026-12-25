@@ -7,7 +7,11 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
-use ecclesia_tube_core::{SponsorCategory, ThemeFamily, ThemeMode};
+use ecclesia_tube_core::{
+    AppearanceSettings, DEFAULT_APP_FONT_SIZE_PT, SponsorCategory, ThemeFamily, ThemeMode,
+    normalize_font_size_pt,
+};
+use nsh_core::element::FONT_SANS;
 use nsh_core::prelude::*;
 use serde::Deserialize;
 
@@ -363,6 +367,16 @@ pub fn contrasting_foreground_hex(hex: &str) -> &'static str {
     if lum > 0.36 { "#0f172a" } else { "#ffffff" }
 }
 
+/// Computes the effective NSH global font scale combining UI scale percentage (`50..=300`) and
+/// default base application font size (`8.0..=32.0 pt`, baseline `14.0 pt`, decimal-capable).
+#[must_use]
+pub fn compute_effective_font_scale(ui_scale_percent: u16, font_size_pt: f32) -> f32 {
+    let ui_scale = f32::from(ui_scale_percent.clamp(50, 300)) / 100.0;
+    let base_pt = normalize_font_size_pt(font_size_pt);
+    let font_scale = base_pt / DEFAULT_APP_FONT_SIZE_PT;
+    (ui_scale * font_scale).clamp(0.5, 3.0)
+}
+
 /// Builds NSH [`Tokens`] combining paired light and dark palettes and applies them live.
 pub fn apply_theme(mode: ThemeMode, family: ThemeFamily) {
     apply_theme_with_overrides(mode, family, None, None, 100);
@@ -377,6 +391,40 @@ pub fn apply_theme_with_overrides(
     secondary_hex: Option<&str>,
     ui_scale_percent: u16,
 ) {
+    apply_theme_full(
+        mode,
+        family,
+        accent_hex,
+        secondary_hex,
+        ui_scale_percent,
+        None,
+        DEFAULT_APP_FONT_SIZE_PT,
+    );
+}
+
+/// Applies the full active [`AppearanceSettings`] (light/dark palette, custom accents, default
+/// system font family via `FONT_SANS`, and combined UI/font-size scale) live across all windows.
+pub fn apply_theme_from_appearance(appearance: &AppearanceSettings) {
+    apply_theme_full(
+        appearance.theme_mode,
+        appearance.theme_family,
+        appearance.accent_color_hex.as_deref(),
+        appearance.secondary_accent_hex.as_deref(),
+        appearance.ui_scale_percent,
+        appearance.font_family.as_deref(),
+        appearance.font_size_pt,
+    );
+}
+
+fn apply_theme_full(
+    mode: ThemeMode,
+    family: ThemeFamily,
+    accent_hex: Option<&str>,
+    secondary_hex: Option<&str>,
+    ui_scale_percent: u16,
+    font_family: Option<&str>,
+    font_size_pt: f32,
+) {
     let light_family = effective_family(ThemeMode::Light, family, false);
     let dark_family = effective_family(ThemeMode::Dark, family, true);
     let light_pal =
@@ -388,6 +436,9 @@ pub fn apply_theme_with_overrides(
     tokens.set_number("radius", DEFAULT_RADIUS_PX);
     tokens.set_number("radius-lg", 8.0);
     tokens.set_number("radius-xl", 12.0);
+    if let Some(custom_font) = font_family.map(str::trim).filter(|f| !f.is_empty()) {
+        tokens.set_font(FONT_SANS, custom_font);
+    }
 
     for key in light_pal.hex_tokens.keys() {
         let light_c = light_pal.hsla(key);
@@ -396,8 +447,10 @@ pub fn apply_theme_with_overrides(
     }
 
     set_tokens(tokens);
-    let scale = (f32::from(ui_scale_percent.clamp(50, 300)) / 100.0).clamp(0.5, 3.0);
-    set_font_scale(Some(scale));
+    set_font_scale(Some(compute_effective_font_scale(
+        ui_scale_percent,
+        font_size_pt,
+    )));
     let appearance = match mode {
         ThemeMode::System => Appearance::System,
         ThemeMode::Light => Appearance::Light,

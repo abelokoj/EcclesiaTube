@@ -6,6 +6,7 @@
 
 pub mod app_icon_sync;
 pub mod deep_link;
+pub mod fonts;
 pub mod media_controls;
 pub mod power;
 pub mod qr;
@@ -24,6 +25,7 @@ pub use deep_link::{
     is_url_protocol_registered_current_user, parse_deep_link, register_url_protocol_current_user,
     unregister_url_protocol_current_user,
 };
+pub use fonts::list_installed_system_fonts;
 pub use media_controls::{
     OsMediaCommand, OsMediaController, OsMediaMetadata, OsMediaPlayback, map_souvlaki_event,
     to_souvlaki_metadata,

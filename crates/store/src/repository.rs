@@ -11,7 +11,7 @@ use ecclesia_tube_core::{
     PlaylistEntry, PlaylistId, PlaylistSummary, Profile, ProfileId, QueueItem, QueueLoopMode,
     QueueShuffleMode, SavedSearch, SearchFilters, SearchHistoryEntry, StudyNoteRecord,
     Subscription, SubscriptionFolder, TranscriptCue, VideoId, VideoSummary, WatchHistoryStats,
-    WatchQueue,
+    WatchQueue, WorkspaceKind,
 };
 use rusqlite::{OptionalExtension, params, params_from_iter, types::Value};
 
@@ -19,7 +19,7 @@ use crate::models::{
     DuplicatePolicy, FolderScope, FolderTreeNode, FtsEntityKind, FtsSearchHit,
     QuickBookmarkOutcome, StoredChannelOverride, StoredTranscript, WatchedRemovalPolicy,
 };
-use crate::schema::ALL_CHANNELS_PROFILE_ID;
+use crate::schema::{ALL_CHANNELS_PROFILE_ID, LOCAL_MEDIA_PROFILE_ID};
 use crate::{Store, StoreError};
 
 impl Store {
@@ -74,13 +74,14 @@ impl Store {
     /// Returns [`StoreError`] on constraint or SQLite write failure.
     pub fn create_profile(&self, profile: &Profile) -> Result<(), StoreError> {
         self.conn.execute(
-            "INSERT INTO profiles (id, name, badge_color_hex, is_all_channels, created_at_unix)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO profiles (id, name, badge_color_hex, is_all_channels, workspace_kind, created_at_unix)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
                 profile.id.as_str(),
                 profile.name,
                 profile.badge_color_hex,
                 i64::from(profile.is_all_channels),
+                profile.kind.as_str(),
                 profile.created_at_unix,
             ],
         )?;
@@ -92,36 +93,52 @@ impl Store {
     /// # Errors
     /// Returns [`StoreError`] on query or identifier validation failure.
     pub fn get_profile(&self, id: &ProfileId) -> Result<Option<Profile>, StoreError> {
-        let row: Option<(String, String, String, i64, i64)> = self
+        let row: Option<(String, String, String, i64, String, i64)> = self
             .conn
             .query_row(
-                "SELECT id, name, badge_color_hex, is_all_channels, created_at_unix
+                "SELECT id, name, badge_color_hex, is_all_channels, workspace_kind, created_at_unix
                  FROM profiles WHERE id = ?1",
                 params![id.as_str()],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                },
             )
             .optional()?;
         match row {
-            Some((raw_id, name, badge_color_hex, is_all, created_at_unix)) => Ok(Some(Profile {
-                id: ProfileId::try_new(raw_id)?,
-                name,
-                badge_color_hex,
-                is_all_channels: is_all != 0,
-                created_at_unix,
-            })),
+            Some((raw_id, name, badge_color_hex, is_all, kind_raw, created_at_unix)) => {
+                Ok(Some(Profile {
+                    id: ProfileId::try_new(raw_id)?,
+                    name,
+                    badge_color_hex,
+                    is_all_channels: is_all != 0,
+                    kind: WorkspaceKind::from_db_str(&kind_raw),
+                    created_at_unix,
+                }))
+            }
             None => Ok(None),
         }
     }
 
-    /// Lists all configured local workspace profiles with `All Channels` first.
+    /// Lists all configured local workspace profiles with `All Channels` first, `Local Media`
+    /// second, and custom workspaces ordered by creation time.
     ///
     /// # Errors
     /// Returns [`StoreError`] if querying or validating profile rows fails.
     pub fn list_profiles(&self) -> Result<Vec<Profile>, StoreError> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT id, name, badge_color_hex, is_all_channels, created_at_unix
+            "SELECT id, name, badge_color_hex, is_all_channels, workspace_kind, created_at_unix
              FROM profiles
-             ORDER BY is_all_channels DESC, created_at_unix ASC, name ASC",
+             ORDER BY is_all_channels DESC,
+                      CASE WHEN id = 'local-media' THEN 1 ELSE 0 END DESC,
+                      created_at_unix ASC,
+                      name ASC",
         )?;
         let rows = stmt.query_map([], |row| {
             Ok((
@@ -129,32 +146,39 @@ impl Store {
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
                 row.get::<_, i64>(3)? != 0,
-                row.get::<_, i64>(4)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, i64>(5)?,
             ))
         })?;
 
         let mut out = Vec::new();
         for row in rows {
-            let (id, name, badge_color_hex, is_all_channels, created_at_unix) = row?;
+            let (id, name, badge_color_hex, is_all_channels, kind_raw, created_at_unix) = row?;
             out.push(Profile {
                 id: ProfileId::try_new(id)?,
                 name,
                 badge_color_hex,
                 is_all_channels,
+                kind: WorkspaceKind::from_db_str(&kind_raw),
                 created_at_unix,
             });
         }
         Ok(out)
     }
 
-    /// Updates a profile's display name and badge accent color.
+    /// Updates a profile's display name, badge accent color, and workspace kind.
     ///
     /// # Errors
     /// Returns [`StoreError::NotFound`] if the profile does not exist.
     pub fn update_profile(&self, profile: &Profile) -> Result<(), StoreError> {
         let updated = self.conn.execute(
-            "UPDATE profiles SET name = ?1, badge_color_hex = ?2 WHERE id = ?3",
-            params![profile.name, profile.badge_color_hex, profile.id.as_str()],
+            "UPDATE profiles SET name = ?1, badge_color_hex = ?2, workspace_kind = ?3 WHERE id = ?4",
+            params![
+                profile.name,
+                profile.badge_color_hex,
+                profile.kind.as_str(),
+                profile.id.as_str()
+            ],
         )?;
         if updated == 0 {
             return Err(StoreError::NotFound(format!(
@@ -168,12 +192,17 @@ impl Store {
     /// Deletes a custom profile and its scoped folders/subscriptions.
     ///
     /// # Errors
-    /// Returns [`StoreError::ProtectedItem`] when attempting to delete `all-channels`, or
-    /// [`StoreError::NotFound`] if the profile does not exist.
+    /// Returns [`StoreError::ProtectedItem`] when attempting to delete `all-channels` or
+    /// `local-media`, or [`StoreError::NotFound`] if the profile does not exist.
     pub fn delete_profile(&self, id: &ProfileId) -> Result<(), StoreError> {
         if id.as_str() == ALL_CHANNELS_PROFILE_ID {
             return Err(StoreError::ProtectedItem(
                 "built-in All Channels profile cannot be deleted".to_owned(),
+            ));
+        }
+        if id.as_str() == LOCAL_MEDIA_PROFILE_ID {
+            return Err(StoreError::ProtectedItem(
+                "built-in Local Media workspace cannot be deleted".to_owned(),
             ));
         }
         let deleted = self
@@ -714,6 +743,7 @@ impl Store {
                     title,
                     description,
                     item_count: usize::try_from(count.max(0)).unwrap_or(0),
+                    thumbnail_url: None,
                     is_local: is_local != 0,
                     is_protected: is_protected != 0,
                     updated_at_unix,
@@ -753,6 +783,7 @@ impl Store {
                 title,
                 description,
                 item_count: usize::try_from(count.max(0)).unwrap_or(0),
+                thumbnail_url: None,
                 is_local,
                 is_protected,
                 updated_at_unix,

@@ -12,6 +12,7 @@ pub mod installer;
 pub mod manifest;
 pub mod updater;
 pub mod verify;
+pub mod whisper;
 
 pub use archive::{
     ExtractLimits, inspect_zip_entries, inspect_zip_entries_with_limits, safe_extract_zip_bytes,
@@ -36,6 +37,10 @@ pub use verify::{
     MAINTAINER_ED25519_PUBLIC_KEY, decode_signature_b64, maintainer_verifying_key, sha256_file,
     sha256_hex, sha256_reader, verify_archive_digest, verify_ed25519_signature, verify_file_digest,
     verify_manifest_signature,
+};
+pub use whisper::{
+    WhisperModelTier, WhisperStatus, inspect_whisper_pack, parse_vtt_or_srt_to_cues,
+    transcribe_media_with_whisper,
 };
 
 #[cfg(test)]

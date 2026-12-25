@@ -12,7 +12,7 @@ use thiserror::Error;
 
 use crate::appearance::{
     AppIconStyle, CaptionBoxStyle, CaptionColorPolicy, CaptionGeometry, IconColorMode,
-    LayoutDensity, TabBarStyle, ThemeFamily, ThemeMode, UiLayoutStyle,
+    LayoutDensity, SidebarChannelsLayout, TabBarStyle, ThemeFamily, ThemeMode, UiLayoutStyle,
 };
 use crate::enrichment::{SponsorAction, SponsorCategory, SponsorCategoryRule};
 use crate::error::ValidationError;
@@ -421,6 +421,648 @@ pub struct VideoTransformSettings {
     pub rotation: VideoRotation,
 }
 
+/// ISO center frequencies in Hertz for the 10-band parametric audio equalizer.
+pub const AUDIO_EQ_BAND_FREQS_HZ: [u16; 10] =
+    [32, 64, 125, 250, 500, 1_000, 2_000, 4_000, 8_000, 16_000];
+
+/// Curated 10-band audio equalizer presets covering voice, sermons, music, and cinema.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AudioEqPreset {
+    /// Neutral `0 dB` flat response (default).
+    #[default]
+    Flat,
+    /// Speech intelligibility boost (`2-4 kHz`) with gentle sub-bass rumble cut.
+    VoiceClarity,
+    /// Warm, clear spoken teaching profile suited to sermons and lectures.
+    SermonWarmth,
+    /// Balanced studio music contour with subtle low and high sparkle.
+    Music,
+    /// Wide cinematic low end and clear dialogue presence.
+    Cinema,
+    /// Tight vocal presence with reduced plosive boom and hiss.
+    Podcast,
+    /// Late-night gentle bass reduction and clear midrange at low volume.
+    NightMode,
+    /// Deep sub-bass emphasis for headphones and speakers.
+    BassPunch,
+    /// User-adjusted custom 10-band curve.
+    Custom,
+}
+
+impl AudioEqPreset {
+    /// All selectable EQ presets in UI order.
+    pub const ALL: [Self; 9] = [
+        Self::Flat,
+        Self::VoiceClarity,
+        Self::SermonWarmth,
+        Self::Music,
+        Self::Cinema,
+        Self::Podcast,
+        Self::NightMode,
+        Self::BassPunch,
+        Self::Custom,
+    ];
+
+    /// Human-readable UI label for `self`.
+    #[must_use]
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Flat => "Flat",
+            Self::VoiceClarity => "Voice Clarity",
+            Self::SermonWarmth => "Sermon Warmth",
+            Self::Music => "Music",
+            Self::Cinema => "Cinema",
+            Self::Podcast => "Podcast",
+            Self::NightMode => "Night Mode",
+            Self::BassPunch => "Bass Punch",
+            Self::Custom => "Custom",
+        }
+    }
+
+    /// Curated 10-band gain curve in decibels (`-12.0..=12.0`).
+    #[must_use]
+    pub const fn bands_db(self) -> [f32; 10] {
+        match self {
+            Self::Flat | Self::Custom => [0.0; 10],
+            Self::VoiceClarity => [-4.0, -3.0, -1.0, 1.0, 2.5, 3.5, 4.5, 3.5, 1.0, -1.0],
+            Self::SermonWarmth => [-2.0, 0.5, 2.0, 2.5, 2.0, 3.0, 3.5, 2.0, 0.5, -0.5],
+            Self::Music => [3.0, 2.5, 1.0, 0.0, -0.5, 0.5, 1.5, 2.5, 3.0, 2.5],
+            Self::Cinema => [4.5, 3.5, 1.5, 0.0, 1.0, 2.5, 2.5, 1.5, 2.0, 1.5],
+            Self::Podcast => [-5.0, -3.5, -1.0, 1.5, 3.0, 3.5, 3.0, 2.0, -0.5, -2.0],
+            Self::NightMode => [-6.0, -4.5, -2.0, 0.5, 2.5, 3.0, 2.5, 1.0, -1.5, -3.0],
+            Self::BassPunch => [6.0, 5.0, 3.5, 1.5, 0.0, 0.0, 0.5, 1.0, 1.5, 1.0],
+        }
+    }
+}
+
+/// Real-time 10-band parametric audio equalizer and mono downmix settings.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AudioEqualizerSettings {
+    /// Enable applying the 10-band equalizer in `libmpv`.
+    pub enabled: bool,
+    /// Selected preset or `Custom`.
+    pub preset: AudioEqPreset,
+    /// Per-band gain in decibels (`-12.0..=12.0`) matching [`AUDIO_EQ_BAND_FREQS_HZ`].
+    pub bands_db: [f32; 10],
+    /// Downmix stereo audio to mono (useful for one-ear listening or imbalanced recordings).
+    pub mono_downmix: bool,
+}
+
+impl Default for AudioEqualizerSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            preset: AudioEqPreset::Flat,
+            bands_db: [0.0; 10],
+            mono_downmix: false,
+        }
+    }
+}
+
+impl AudioEqualizerSettings {
+    /// Builds an [`AudioEqualizerSettings`] configured for `preset`.
+    #[must_use]
+    pub const fn from_preset(preset: AudioEqPreset) -> Self {
+        Self {
+            enabled: !matches!(preset, AudioEqPreset::Flat),
+            preset,
+            bands_db: preset.bands_db(),
+            mono_downmix: false,
+        }
+    }
+}
+
+/// HDR-to-SDR tone-mapping operator passed to `libmpv` (`tone-mapping`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HdrToneMappingMode {
+    /// Let `libmpv` select its recommended curve automatically.
+    #[default]
+    Auto,
+    /// ITU-R BT.2390 EETF highlight roll-off (broadcast cinema reference).
+    Bt2390,
+    /// Smooth piecewise spline curve preserving saturated highlights.
+    Spline,
+    /// Classic photographic Reinhard tone curve.
+    Reinhard,
+    /// Filmic Hable (Uncharted 2) curve with punchy midtones.
+    Hable,
+    /// Hard highlight clip (zero tone-mapping roll-off).
+    Clip,
+}
+
+impl HdrToneMappingMode {
+    /// All selectable HDR tone-mapping modes in UI order.
+    pub const ALL: [Self; 6] = [
+        Self::Auto,
+        Self::Bt2390,
+        Self::Spline,
+        Self::Reinhard,
+        Self::Hable,
+        Self::Clip,
+    ];
+
+    /// Exact `libmpv` `tone-mapping` property value.
+    #[must_use]
+    pub const fn mpv_value(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Bt2390 => "bt.2390",
+            Self::Spline => "spline",
+            Self::Reinhard => "reinhard",
+            Self::Hable => "hable",
+            Self::Clip => "clip",
+        }
+    }
+
+    /// Human-readable UI label.
+    #[must_use]
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Bt2390 => "BT.2390 (Reference)",
+            Self::Spline => "Spline",
+            Self::Reinhard => "Reinhard",
+            Self::Hable => "Hable Filmic",
+            Self::Clip => "Clip",
+        }
+    }
+}
+
+/// Video upscaling and sharpening shader/filter preset applied in `libmpv`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum VideoUpscalePreset {
+    /// Standard fast scaling with zero extra sharpening pass (default).
+    #[default]
+    Off,
+    /// Subtle contrast-adaptive sharpening (`cas`) ideal for lectures and 720p/1080p streams.
+    CrispSharpen,
+    /// Cinema contrast-adaptive sharpening + gentle debanding for 4K displays.
+    CinemaCas,
+    /// Smooth temporal/spatial debanding for heavily compressed videos.
+    DebandSmooth,
+    /// Edge-enhancing detail preset tailored for animation and crisp line art.
+    AnimeDetail,
+}
+
+impl VideoUpscalePreset {
+    /// All selectable upscaling/sharpening presets in UI order.
+    pub const ALL: [Self; 5] = [
+        Self::Off,
+        Self::CrispSharpen,
+        Self::CinemaCas,
+        Self::DebandSmooth,
+        Self::AnimeDetail,
+    ];
+
+    /// Human-readable UI label.
+    #[must_use]
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Off => "Off (Fast)",
+            Self::CrispSharpen => "Crisp Sharpen (CAS)",
+            Self::CinemaCas => "Cinema 4K CAS",
+            Self::DebandSmooth => "Deband Smooth",
+            Self::AnimeDetail => "Anime Detail",
+        }
+    }
+}
+
+/// HDR tone-mapping, debanding, sharpening/upscaling, ICC profile, and GLSL shader preferences.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VideoQualityShaderSettings {
+    /// Active HDR-to-SDR tone-mapping operator.
+    pub hdr_tone_mapping: HdrToneMappingMode,
+    /// Enable real-time debanding to eliminate compression color banding in dark scenes.
+    pub deband_enabled: bool,
+    /// Active upscaling / contrast-adaptive sharpening preset.
+    pub upscale_preset: VideoUpscalePreset,
+    /// Additional manual sharpening strength (`0.0..=1.0`, default `0.0`).
+    pub sharpen_amount: f32,
+    /// Automatically honor the display's ICC color profile when supported.
+    pub icc_profile_auto: bool,
+    /// Optional user-selected `.glsl` shader file paths passed to `libmpv` `glsl-shaders`.
+    pub custom_glsl_shaders: Vec<String>,
+}
+
+impl Default for VideoQualityShaderSettings {
+    fn default() -> Self {
+        Self {
+            hdr_tone_mapping: HdrToneMappingMode::Auto,
+            deband_enabled: false,
+            upscale_preset: VideoUpscalePreset::Off,
+            sharpen_amount: 0.0,
+            icc_profile_auto: false,
+            custom_glsl_shaders: Vec::new(),
+        }
+    }
+}
+
+/// Subtitle border rendering mode matching `libmpv` `sub-border-style`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SubtitleBorderStyle {
+    /// Crisp character outline with optional drop shadow (`outline-and-shadow`, default).
+    #[default]
+    OutlineAndShadow,
+    /// Per-line opaque or translucent rounded pill backdrop (`opaque-box`).
+    OpaqueBox,
+    /// Single rectangular backdrop behind the entire multi-line subtitle block (`background-box`).
+    BackgroundBox,
+}
+
+impl SubtitleBorderStyle {
+    /// All supported border styles in UI display order.
+    pub const ALL: [Self; 3] = [Self::OutlineAndShadow, Self::OpaqueBox, Self::BackgroundBox];
+
+    /// Exact `libmpv` `sub-border-style` property value.
+    #[must_use]
+    pub const fn mpv_value(self) -> &'static str {
+        match self {
+            Self::OutlineAndShadow => "outline-and-shadow",
+            Self::OpaqueBox => "opaque-box",
+            Self::BackgroundBox => "background-box",
+        }
+    }
+
+    /// Human-readable UI label.
+    #[must_use]
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::OutlineAndShadow => "Outline + Shadow",
+            Self::OpaqueBox => "Line Box",
+            Self::BackgroundBox => "Block Backdrop",
+        }
+    }
+}
+
+/// Horizontal subtitle alignment (`libmpv` `sub-align-x`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SubtitleAlignX {
+    /// Left-aligned captions.
+    Left,
+    /// Centered captions (default).
+    #[default]
+    Center,
+    /// Right-aligned captions.
+    Right,
+}
+
+impl SubtitleAlignX {
+    /// All horizontal alignment options in UI order.
+    pub const ALL: [Self; 3] = [Self::Left, Self::Center, Self::Right];
+
+    /// Exact `libmpv` `sub-align-x` value.
+    #[must_use]
+    pub const fn mpv_value(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Center => "center",
+            Self::Right => "right",
+        }
+    }
+
+    /// Human-readable UI label.
+    #[must_use]
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Left => "Left",
+            Self::Center => "Center",
+            Self::Right => "Right",
+        }
+    }
+}
+
+/// Vertical subtitle anchor (`libmpv` `sub-align-y`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SubtitleAlignY {
+    /// Anchor near top of frame.
+    Top,
+    /// Anchor at vertical center.
+    Center,
+    /// Anchor near bottom of frame (default).
+    #[default]
+    Bottom,
+}
+
+impl SubtitleAlignY {
+    /// All vertical anchor options in UI order.
+    pub const ALL: [Self; 3] = [Self::Top, Self::Center, Self::Bottom];
+
+    /// Exact `libmpv` `sub-align-y` value.
+    #[must_use]
+    pub const fn mpv_value(self) -> &'static str {
+        match self {
+            Self::Top => "top",
+            Self::Center => "center",
+            Self::Bottom => "bottom",
+        }
+    }
+
+    /// Human-readable UI label.
+    #[must_use]
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Top => "Top",
+            Self::Center => "Center",
+            Self::Bottom => "Bottom",
+        }
+    }
+}
+
+/// How user Subtitle Studio styling interacts with embedded ASS/SSA subtitle scripts (`libmpv` `sub-ass-override`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SubtitleAssOverride {
+    /// Respect author-embedded ASS/SSA styling (`no`).
+    No,
+    /// Apply user font/color tweaks while preserving ASS positioning (`yes`, default).
+    #[default]
+    Yes,
+    /// Force global Subtitle Studio typography, outline, shadow, and colors over ASS scripts (`force`).
+    Force,
+    /// Scale embedded ASS styles with window size (`scale`).
+    Scale,
+    /// Strip inline ASS formatting tags completely (`strip`).
+    Strip,
+}
+
+impl SubtitleAssOverride {
+    /// All ASS override modes in UI order.
+    pub const ALL: [Self; 5] = [Self::No, Self::Yes, Self::Force, Self::Scale, Self::Strip];
+
+    /// Exact `libmpv` `sub-ass-override` value.
+    #[must_use]
+    pub const fn mpv_value(self) -> &'static str {
+        match self {
+            Self::No => "no",
+            Self::Yes => "yes",
+            Self::Force => "force",
+            Self::Scale => "scale",
+            Self::Strip => "strip",
+        }
+    }
+
+    /// Human-readable UI label.
+    #[must_use]
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::No => "Respect ASS",
+            Self::Yes => "Blend",
+            Self::Force => "Force Mine",
+            Self::Scale => "Scale ASS",
+            Self::Strip => "Strip ASS",
+        }
+    }
+}
+
+/// One-click curated Subtitle Studio presets combining font weight, colors, outline, shadow, and box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SubtitleStylePreset {
+    /// Crisp white bold text with clean black outline and subtle drop shadow (default).
+    #[default]
+    CinemaCrisp,
+    /// Classic cinema warm yellow subtitles with strong dark outline and shadow.
+    StreamingYellow,
+    /// High-legibility translucent black pill box behind white text.
+    BroadcastBox,
+    /// High-contrast accessible study preset with larger bold type and solid dark backdrop.
+    StudyHighContrast,
+    /// Soft feathered cinema shadow glow with lightweight outline.
+    SoftGlow,
+    /// Minimal clean text with thin outline and zero box.
+    MinimalClean,
+    /// User-customized Subtitle Studio values.
+    Custom,
+}
+
+impl SubtitleStylePreset {
+    /// All selectable Subtitle Studio presets in UI order.
+    pub const ALL: [Self; 6] = [
+        Self::CinemaCrisp,
+        Self::StreamingYellow,
+        Self::BroadcastBox,
+        Self::StudyHighContrast,
+        Self::SoftGlow,
+        Self::MinimalClean,
+    ];
+
+    /// Human-readable UI label.
+    #[must_use]
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::CinemaCrisp => "Cinema Crisp",
+            Self::StreamingYellow => "Cinema Yellow",
+            Self::BroadcastBox => "Broadcast Box",
+            Self::StudyHighContrast => "Study High-Contrast",
+            Self::SoftGlow => "Soft Glow",
+            Self::MinimalClean => "Minimal Clean",
+            Self::Custom => "Custom",
+        }
+    }
+
+    /// Builds a [`SubtitleStyleSettings`] pre-populated with curated values for `self`.
+    #[must_use]
+    pub fn to_settings(self) -> SubtitleStyleSettings {
+        match self {
+            Self::CinemaCrisp | Self::Custom => SubtitleStyleSettings {
+                preset: self,
+                ..SubtitleStyleSettings::default()
+            },
+            Self::StreamingYellow => SubtitleStyleSettings {
+                preset: self,
+                text_color_hex: "#FFD84D".to_owned(),
+                text_opacity: 100,
+                bold: true,
+                italic: false,
+                border_style: SubtitleBorderStyle::OutlineAndShadow,
+                border_size: 2.8,
+                border_color_hex: "#000000".to_owned(),
+                border_opacity: 95,
+                shadow_offset: 2.2,
+                shadow_color_hex: "#000000".to_owned(),
+                shadow_opacity: 75,
+                blur: 0.4,
+                background_opacity: 0,
+                ..SubtitleStyleSettings::default()
+            },
+            Self::BroadcastBox => SubtitleStyleSettings {
+                preset: self,
+                text_color_hex: "#FFFFFF".to_owned(),
+                text_opacity: 100,
+                bold: false,
+                italic: false,
+                border_style: SubtitleBorderStyle::OpaqueBox,
+                border_size: 1.0,
+                border_opacity: 60,
+                shadow_offset: 0.0,
+                shadow_opacity: 0,
+                blur: 0.0,
+                background_color_hex: "#000000".to_owned(),
+                background_opacity: 78,
+                ..SubtitleStyleSettings::default()
+            },
+            Self::StudyHighContrast => SubtitleStyleSettings {
+                preset: self,
+                font_size: 54,
+                text_color_hex: "#FFFDF5".to_owned(),
+                text_opacity: 100,
+                bold: true,
+                italic: false,
+                border_style: SubtitleBorderStyle::BackgroundBox,
+                border_size: 2.0,
+                border_opacity: 100,
+                shadow_offset: 1.5,
+                shadow_opacity: 85,
+                blur: 0.0,
+                background_color_hex: "#0A0A0A".to_owned(),
+                background_opacity: 88,
+                letter_spacing: 0.6,
+                ..SubtitleStyleSettings::default()
+            },
+            Self::SoftGlow => SubtitleStyleSettings {
+                preset: self,
+                text_color_hex: "#F8FAFC".to_owned(),
+                text_opacity: 98,
+                bold: true,
+                italic: false,
+                border_style: SubtitleBorderStyle::OutlineAndShadow,
+                border_size: 1.6,
+                border_color_hex: "#090D16".to_owned(),
+                border_opacity: 85,
+                shadow_offset: 3.0,
+                shadow_color_hex: "#000000".to_owned(),
+                shadow_opacity: 80,
+                blur: 2.2,
+                background_opacity: 0,
+                ..SubtitleStyleSettings::default()
+            },
+            Self::MinimalClean => SubtitleStyleSettings {
+                preset: self,
+                font_size: 42,
+                text_color_hex: "#FFFFFF".to_owned(),
+                text_opacity: 95,
+                bold: false,
+                italic: false,
+                border_style: SubtitleBorderStyle::OutlineAndShadow,
+                border_size: 1.4,
+                border_color_hex: "#000000".to_owned(),
+                border_opacity: 80,
+                shadow_offset: 1.0,
+                shadow_opacity: 45,
+                blur: 0.2,
+                background_opacity: 0,
+                ..SubtitleStyleSettings::default()
+            },
+        }
+    }
+}
+
+/// Complete Subtitle Studio styling, positioning, dual-subtitle, and ASS-override settings
+/// applied live to `libmpv` without restart.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SubtitleStyleSettings {
+    /// Active curated preset or `Custom`.
+    pub preset: SubtitleStylePreset,
+    /// Installed system font family name (`None` = player default UI sans).
+    pub font_family: Option<String>,
+    /// Base subtitle font size in `libmpv` scaled points (`16..=96`, default `46`).
+    pub font_size: u16,
+    /// Render subtitles in bold weight (`sub-bold`).
+    pub bold: bool,
+    /// Render subtitles in italic style (`sub-italic`).
+    pub italic: bool,
+    /// Subtitle foreground text color in `#RRGGBB` hex format.
+    pub text_color_hex: String,
+    /// Subtitle text opacity percentage (`20..=100`, default `100`).
+    pub text_opacity: u8,
+    /// Border rendering style (`OutlineAndShadow`, `OpaqueBox`, or `BackgroundBox`).
+    pub border_style: SubtitleBorderStyle,
+    /// Character outline width in pixels (`0.0..=8.0`, default `2.4`).
+    pub border_size: f32,
+    /// Character outline color in `#RRGGBB` hex format.
+    pub border_color_hex: String,
+    /// Character outline opacity percentage (`0..=100`, default `95`).
+    pub border_opacity: u8,
+    /// Drop-shadow offset distance in pixels (`0.0..=8.0`, default `1.8`).
+    pub shadow_offset: f32,
+    /// Drop-shadow color in `#RRGGBB` hex format.
+    pub shadow_color_hex: String,
+    /// Drop-shadow opacity percentage (`0..=100`, default `65`).
+    pub shadow_opacity: u8,
+    /// Gaussian edge softness / blur (`0.0..=10.0`, default `0.3`).
+    pub blur: f32,
+    /// Background box color in `#RRGGBB` hex format (used in box modes or subtle backdrop).
+    pub background_color_hex: String,
+    /// Background box opacity percentage (`0..=100`, default `0` for clean outline mode).
+    pub background_opacity: u8,
+    /// Additional horizontal character tracking / spacing (`-2.0..=10.0`, default `0.0`).
+    pub letter_spacing: f32,
+    /// Horizontal text alignment (`Left`, `Center`, `Right`).
+    pub align_x: SubtitleAlignX,
+    /// Vertical anchor (`Top`, `Center`, `Bottom`).
+    pub align_y: SubtitleAlignY,
+    /// Primary subtitle vertical position (`0..=100`, `100` = bottom edge, default `95`).
+    pub vertical_pos_percent: u8,
+    /// Secondary (Dual Subtitle) vertical position (`0..=100`, default `8` near top edge).
+    pub secondary_pos_percent: u8,
+    /// Secondary (Dual Subtitle) timing offset in milliseconds (`-10000..=10000`).
+    pub secondary_delay_ms: i32,
+    /// Left/right safe margin in scaled pixels (`0..=150`, default `25`).
+    pub margin_x: u16,
+    /// Top/bottom safe margin in scaled pixels (`0..=150`, default `22`).
+    pub margin_y: u16,
+    /// Place subtitles in black letterbox margins when video aspect differs from viewport (`sub-use-margins`).
+    pub use_margins: bool,
+    /// How global Subtitle Studio styles override embedded ASS/SSA subtitle scripts (`sub-ass-override`).
+    pub ass_override: SubtitleAssOverride,
+    /// Automatically repair overlapping/flickering subtitle timestamps (`sub-fix-timing`).
+    pub fix_timing: bool,
+}
+
+impl Default for SubtitleStyleSettings {
+    fn default() -> Self {
+        Self {
+            preset: SubtitleStylePreset::CinemaCrisp,
+            font_family: None,
+            font_size: 46,
+            bold: true,
+            italic: false,
+            text_color_hex: "#FFFFFF".to_owned(),
+            text_opacity: 100,
+            border_style: SubtitleBorderStyle::OutlineAndShadow,
+            border_size: 2.4,
+            border_color_hex: "#000000".to_owned(),
+            border_opacity: 95,
+            shadow_offset: 1.8,
+            shadow_color_hex: "#000000".to_owned(),
+            shadow_opacity: 65,
+            blur: 0.3,
+            background_color_hex: "#000000".to_owned(),
+            background_opacity: 0,
+            letter_spacing: 0.0,
+            align_x: SubtitleAlignX::Center,
+            align_y: SubtitleAlignY::Bottom,
+            vertical_pos_percent: 95,
+            secondary_pos_percent: 8,
+            secondary_delay_ms: 0,
+            margin_x: 25,
+            margin_y: 22,
+            use_margins: true,
+            ass_override: SubtitleAssOverride::Yes,
+            fix_timing: true,
+        }
+    }
+}
+
 /// Real-time audio gain boost, low-shelf bass boost, and dynamic limiter controls.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -779,6 +1421,10 @@ pub struct PlayerEnhancementSettings {
     pub transform: VideoTransformSettings,
     /// Volume booster (`1x..=10x`), bass boost, and limiter settings.
     pub audio: AudioEnhancementSettings,
+    /// 10-band parametric audio equalizer and stereo-to-mono downmix settings.
+    pub equalizer: AudioEqualizerSettings,
+    /// HDR tone-mapping, debanding, sharpening/upscaling, and optional GLSL shader settings.
+    pub shaders: VideoQualityShaderSettings,
     /// Video-surface mouse wheel control settings.
     pub wheel: WheelControlSettings,
     /// Lights-out cinema dimming and ambient glow settings.
@@ -809,6 +1455,8 @@ impl Default for PlayerEnhancementSettings {
             filters: VideoFilterSettings::default(),
             transform: VideoTransformSettings::default(),
             audio: AudioEnhancementSettings::default(),
+            equalizer: AudioEqualizerSettings::default(),
+            shaders: VideoQualityShaderSettings::default(),
             wheel: WheelControlSettings::default(),
             cinema: CinemaDimmingSettings::default(),
             scroll_mini_player: ScrollMiniPlayerSettings::default(),
@@ -1217,6 +1865,21 @@ pub struct PlayerSettings {
     pub prefer_original_audio_track: bool,
     /// Preferred BCP-47 caption language tag (`None` = match UI locale).
     pub default_caption_language: Option<String>,
+    /// Optional secondary BCP-47 caption language for simultaneous Dual Subtitles (`secondary-sid`).
+    pub secondary_caption_language: Option<String>,
+    /// Optional installed system font family for rendered subtitles (`None` = player default).
+    pub caption_font_family: Option<String>,
+    /// Subtitle foreground color in `#RRGGBB` hex format (default `#FFFFFF`).
+    pub caption_color_hex: String,
+    /// Subtitle outline border width in pixels (`0.0..=6.0`, default `2.5`).
+    pub caption_border_size: f32,
+    /// Subtitle vertical screen position percentage (`0..=100`, `100` = bottom edge, default `95`).
+    pub caption_pos_percent: u8,
+    /// Live subtitle timing synchronization offset in milliseconds (`-10000..=10000`).
+    pub subtitle_delay_ms: i32,
+    /// Full Subtitle Studio styling, bold/italic, outline, shadow, blur, box, alignment, margins,
+    /// dual-subtitle positioning, and ASS override configuration.
+    pub subtitle_style: SubtitleStyleSettings,
     /// Caption text size scale percentage (`50..=300`).
     pub caption_font_scale_percent: u16,
     /// Caption backdrop opacity percentage (`0..=100`).
@@ -1303,6 +1966,13 @@ impl Default for PlayerSettings {
             default_audio_language: None,
             prefer_original_audio_track: true,
             default_caption_language: None,
+            secondary_caption_language: None,
+            caption_font_family: None,
+            caption_color_hex: "#FFFFFF".to_owned(),
+            caption_border_size: 2.5,
+            caption_pos_percent: 95,
+            subtitle_delay_ms: 0,
+            subtitle_style: SubtitleStyleSettings::default(),
             caption_font_scale_percent: 100,
             caption_background_opacity: 75,
             volume_mouse_scroll: true,
@@ -1404,8 +2074,72 @@ impl Default for EnrichmentSettings {
     }
 }
 
+/// Default base application font size in logical points (`14 pt` = `1.0x` scale).
+pub const DEFAULT_APP_FONT_SIZE_PT: f32 = 14.0;
+/// Minimum configurable base application font size in logical points.
+pub const MIN_APP_FONT_SIZE_PT: f32 = 8.0;
+/// Maximum configurable base application font size in logical points.
+pub const MAX_APP_FONT_SIZE_PT: f32 = 32.0;
+
+/// Default expanded width of the left navigation sidebar in logical pixels.
+pub const DEFAULT_SIDEBAR_WIDTH_PX: u16 = 192;
+/// Minimum resizable width of the expanded left navigation sidebar in logical pixels.
+pub const MIN_SIDEBAR_WIDTH_PX: u16 = 148;
+/// Maximum resizable width of the expanded left navigation sidebar in logical pixels.
+pub const MAX_SIDEBAR_WIDTH_PX: u16 = 360;
+/// Default number of channel icons per row in the sidebar Channels grid.
+pub const DEFAULT_SIDEBAR_CHANNELS_GRID_COLUMNS: u8 = 3;
+/// Minimum number of channel icons per row in the sidebar Channels grid.
+pub const MIN_SIDEBAR_CHANNELS_GRID_COLUMNS: u8 = 2;
+/// Maximum number of channel icons per row in the sidebar Channels grid.
+pub const MAX_SIDEBAR_CHANNELS_GRID_COLUMNS: u8 = 5;
+
+/// Normalizes a raw floating-point font size into the valid `[8.0, 32.0]` pt range rounded to 2
+/// decimal places (falling back to `14.0` if non-finite or non-positive).
+#[must_use]
+pub fn normalize_font_size_pt(size_pt: f32) -> f32 {
+    if !size_pt.is_finite() || size_pt <= 0.0 {
+        return DEFAULT_APP_FONT_SIZE_PT;
+    }
+    let rounded = (size_pt * 100.0).round() / 100.0;
+    rounded.clamp(MIN_APP_FONT_SIZE_PT, MAX_APP_FONT_SIZE_PT)
+}
+
+/// Parses a user-entered font size string (such as `"12.34"`, `"12,34"`, `"14 pt"`, or `"16.5px"`)
+/// into a normalized `[8.0, 32.0]` pt value rounded to 2 decimal places.
+#[must_use]
+pub fn parse_font_size_pt(raw: &str) -> Option<f32> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let stripped = trimmed
+        .strip_suffix("pt")
+        .or_else(|| trimmed.strip_suffix("PT"))
+        .or_else(|| trimmed.strip_suffix("px"))
+        .or_else(|| trimmed.strip_suffix("PX"))
+        .unwrap_or(trimmed)
+        .trim()
+        .replace(',', ".");
+    let parsed: f32 = stripped.parse().ok()?;
+    if !parsed.is_finite() || parsed <= 0.0 {
+        return None;
+    }
+    Some(normalize_font_size_pt(parsed))
+}
+
+/// Formats a font size cleanly without unnecessary trailing zeros (for example `14.0` -> `"14"`,
+/// `12.5` -> `"12.5"`, `12.34` -> `"12.34"`).
+#[must_use]
+pub fn format_font_size_pt(size_pt: f32) -> String {
+    let v = normalize_font_size_pt(size_pt);
+    let formatted = format!("{v:.2}");
+    let trimmed = formatted.trim_end_matches('0').trim_end_matches('.');
+    trimmed.to_owned()
+}
+
 /// Appearance, window frame, tab strip, icon scale, layout, and localization settings.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppearanceSettings {
     /// Active top-level UI layout style (`CinemaModern` default or `ClassicDesktop`).
@@ -1416,6 +2150,10 @@ pub struct AppearanceSettings {
     pub theme_family: ThemeFamily,
     /// Active application icon (`RT_GROUP_ICON 1..=6`).
     pub app_icon: AppIconStyle,
+    /// Optional installed system font family name (`None` = OS system UI font).
+    pub font_family: Option<String>,
+    /// Default application base font size in logical points (`8.0..=32.0`, default `14.0`, supports decimals such as `12.34`).
+    pub font_size_pt: f32,
     /// Active title-bar tab strip presentation style.
     pub tab_bar_style: TabBarStyle,
     /// Show crisp borders around tabs.
@@ -1450,6 +2188,12 @@ pub struct AppearanceSettings {
     pub secondary_accent_hex: Option<String>,
     /// Navigation sidebar display width mode.
     pub sidebar_mode: SidebarMode,
+    /// User-resizable expanded width of the left navigation sidebar in logical pixels (`148..=360`, default `192`).
+    pub sidebar_width_px: u16,
+    /// Subscribed channels presentation in the left sidebar (`List` or `Grid`).
+    pub sidebar_channels_layout: SidebarChannelsLayout,
+    /// Number of channel avatar icons per row when `sidebar_channels_layout == Grid` (`2..=5`, default `3`).
+    pub sidebar_channels_grid_columns: u8,
     /// Legacy/shortcut toggle indicating whether the sidebar is expanded.
     pub expand_sidebar: bool,
     /// Hide text captions beneath compact sidebar icons.
@@ -1481,6 +2225,8 @@ impl Default for AppearanceSettings {
             theme_mode: ThemeMode::System,
             theme_family: ThemeFamily::CinemaDark,
             app_icon: AppIconStyle::AluminumSapphire,
+            font_family: None,
+            font_size_pt: DEFAULT_APP_FONT_SIZE_PT,
             tab_bar_style: TabBarStyle::Capsules,
             tab_borders: false,
             tab_outline_color_hex: None,
@@ -1498,6 +2244,9 @@ impl Default for AppearanceSettings {
             accent_color_hex: None,
             secondary_accent_hex: None,
             sidebar_mode: SidebarMode::Expanded,
+            sidebar_width_px: DEFAULT_SIDEBAR_WIDTH_PX,
+            sidebar_channels_layout: SidebarChannelsLayout::List,
+            sidebar_channels_grid_columns: DEFAULT_SIDEBAR_CHANNELS_GRID_COLUMNS,
             expand_sidebar: true,
             hide_sidebar_labels: false,
             hide_header_logo: false,
@@ -1888,6 +2637,88 @@ impl AppSettings {
         check_f32_range("filters.invert", enh.filters.invert, 0.0, 1.0)?;
         check_f32_range("audio.volume_boost", enh.audio.volume_boost, 1.0, 10.0)?;
         check_f32_range("audio.bass_boost_db", enh.audio.bass_boost_db, 0.0, 12.0)?;
+        for band_db in enh.equalizer.bands_db {
+            check_f32_range("equalizer.bands_db", band_db, -12.0, 12.0)?;
+        }
+        check_f32_range(
+            "shaders.sharpen_amount",
+            enh.shaders.sharpen_amount,
+            0.0,
+            1.0,
+        )?;
+        check_f32_range(
+            "caption_border_size",
+            self.player.caption_border_size,
+            0.0,
+            6.0,
+        )?;
+        check_range(
+            "caption_pos_percent",
+            i64::from(self.player.caption_pos_percent),
+            0,
+            100,
+        )?;
+        check_range(
+            "subtitle_delay_ms",
+            i64::from(self.player.subtitle_delay_ms),
+            -10_000,
+            10_000,
+        )?;
+        let sub = &self.player.subtitle_style;
+        check_range("subtitle_style.font_size", i64::from(sub.font_size), 16, 96)?;
+        check_range(
+            "subtitle_style.text_opacity",
+            i64::from(sub.text_opacity),
+            20,
+            100,
+        )?;
+        check_f32_range("subtitle_style.border_size", sub.border_size, 0.0, 8.0)?;
+        check_range(
+            "subtitle_style.border_opacity",
+            i64::from(sub.border_opacity),
+            0,
+            100,
+        )?;
+        check_f32_range("subtitle_style.shadow_offset", sub.shadow_offset, 0.0, 8.0)?;
+        check_range(
+            "subtitle_style.shadow_opacity",
+            i64::from(sub.shadow_opacity),
+            0,
+            100,
+        )?;
+        check_f32_range("subtitle_style.blur", sub.blur, 0.0, 10.0)?;
+        check_range(
+            "subtitle_style.background_opacity",
+            i64::from(sub.background_opacity),
+            0,
+            100,
+        )?;
+        check_f32_range(
+            "subtitle_style.letter_spacing",
+            sub.letter_spacing,
+            -2.0,
+            10.0,
+        )?;
+        check_range(
+            "subtitle_style.vertical_pos_percent",
+            i64::from(sub.vertical_pos_percent),
+            0,
+            100,
+        )?;
+        check_range(
+            "subtitle_style.secondary_pos_percent",
+            i64::from(sub.secondary_pos_percent),
+            0,
+            100,
+        )?;
+        check_range(
+            "subtitle_style.secondary_delay_ms",
+            i64::from(sub.secondary_delay_ms),
+            -10_000,
+            10_000,
+        )?;
+        check_range("subtitle_style.margin_x", i64::from(sub.margin_x), 0, 150)?;
+        check_range("subtitle_style.margin_y", i64::from(sub.margin_y), 0, 150)?;
         check_range(
             "wheel.volume_step_percent",
             i64::from(enh.wheel.volume_step_percent),
