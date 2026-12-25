@@ -819,30 +819,37 @@ mod tests {
         drop(store);
         let warm = Store::open(&db_path).expect("reopen warm db");
         assert_eq!(warm.schema_version().expect("version"), SCHEMA_VERSION);
-        assert_eq!(warm.list_profiles().expect("profiles").len(), 1);
+        // Schema v4 seeds both built-in workspaces: All Channels + Local Media.
+        assert_eq!(warm.list_profiles().expect("profiles").len(), 2);
     }
 
     #[test]
     fn schema_v3_study_notes_saved_searches_fts_and_v2_upgrade_work() {
         let dir = tempfile::tempdir().expect("tempdir");
         let db_path = dir.path().join("upgrade_v2_v3.db");
-        let store = Store::open(&db_path).expect("open v3");
-        assert_eq!(store.schema_version().expect("v3"), 3);
+        let store = Store::open(&db_path).expect("open latest schema");
+        assert_eq!(store.schema_version().expect("latest"), SCHEMA_VERSION);
 
-        // Simulate a v2 database and verify re-opening cleanly migrates v2 -> v3.
+        // Simulate a v2 database and verify re-opening cleanly migrates v2 -> v3 -> v4.
         store
             .conn
             .execute_batch(
                 "DROP TABLE study_notes;
                  DROP TABLE saved_searches;
-                 DELETE FROM schema_migrations WHERE version = 3;",
+                 DROP TABLE local_media_folders;
+                 DROP TABLE local_media_items;
+                 DROP TABLE playback_sessions;
+                 DELETE FROM schema_migrations WHERE version >= 3;",
             )
             .expect("simulate v2");
         assert_eq!(store.schema_version().expect("v2"), 2);
         drop(store);
 
-        let migrated = Store::open(&db_path).expect("migrate v2 to v3");
-        assert_eq!(migrated.schema_version().expect("migrated v3"), 3);
+        let migrated = Store::open(&db_path).expect("migrate v2 to latest");
+        assert_eq!(
+            migrated.schema_version().expect("migrated latest"),
+            SCHEMA_VERSION
+        );
 
         // Study notes CRUD + FTS5 indexing + Markdown export.
         let v1 = VideoId::try_new("studyVid001").expect("vid");

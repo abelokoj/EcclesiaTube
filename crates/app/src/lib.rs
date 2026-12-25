@@ -448,7 +448,8 @@ mod tests {
     fn headless_watch_enhancements_and_settings_mount_cleanly() -> Result<(), String> {
         let mut watch = Headless::start(desktop_config(Root::of::<TestEnhancementsWatchApp>()))
             .map_err(|e| e.to_string())?;
-        watch.wait_for("Audio Booster")?;
+        watch.wait_for("Audio Booster & 10-Band EQ")?;
+        assert!(watch.shows("10-Band Parametric Equalizer"));
         assert!(watch.shows("Peak Limiter (-0.5 dBTP)"));
         assert!(watch.shows("Lights On (Esc)"));
         watch.wait_for("label:Capture Screenshot")?;

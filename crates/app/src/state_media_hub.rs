@@ -1157,7 +1157,7 @@ impl AppStore {
             let secs = n.timestamp_secs % 60;
             md.push_str(&format!("- **[{mins:02}:{secs:02}]** {}\n", n.body));
         }
-        let _ = set_clipboard_text(md);
+        drop(set_clipboard_text(md));
         self.status_toast.set(Some(format!(
             "Copied {} study notes as Markdown.",
             notes.len()
@@ -1472,25 +1472,28 @@ impl AppStore {
         let tick_gen = self.recap_tick_gen.get_untracked().wrapping_add(1);
         self.recap_tick_gen.set(tick_gen);
         let this = *self;
-        let _ = self.root_owner.run(|| {
-            set_timeout(Duration::from_millis(RECAP_AUTO_ADVANCE_MS), move || {
-                if this.recap_tick_gen.get_untracked() != tick_gen {
-                    return;
-                }
-                if !this.recap_auto_play.get_untracked()
-                    || !matches!(this.current_route_untracked(), AppRoute::Recap)
-                {
-                    return;
-                }
-                let cur = this.recap_slide_index.get_untracked();
-                if cur + 1 < RECAP_SLIDE_COUNT {
-                    this.recap_slide_index.set(cur + 1);
-                    this.schedule_recap_auto_advance();
-                } else {
-                    // Stop cleanly on the final Summary Poster slide.
-                    this.recap_auto_play.set(false);
-                }
-            })
+        self.root_owner.run(move || {
+            drop(set_timeout(
+                Duration::from_millis(RECAP_AUTO_ADVANCE_MS),
+                move || {
+                    if this.recap_tick_gen.get_untracked() != tick_gen {
+                        return;
+                    }
+                    if !this.recap_auto_play.get_untracked()
+                        || !matches!(this.current_route_untracked(), AppRoute::Recap)
+                    {
+                        return;
+                    }
+                    let cur = this.recap_slide_index.get_untracked();
+                    if cur + 1 < RECAP_SLIDE_COUNT {
+                        this.recap_slide_index.set(cur + 1);
+                        this.schedule_recap_auto_advance();
+                    } else {
+                        // Stop cleanly on the final Summary Poster slide.
+                        this.recap_auto_play.set(false);
+                    }
+                },
+            ));
         });
     }
 
@@ -1582,7 +1585,7 @@ impl AppStore {
                 });
             }
             LocalMediaSort::SizeDesc => {
-                list.sort_by(|a, b| b.file_size_bytes.cmp(&a.file_size_bytes));
+                list.sort_by_key(|item| std::cmp::Reverse(item.file_size_bytes));
             }
             LocalMediaSort::DurationDesc => {
                 list.sort_by(|a, b| {
@@ -1592,7 +1595,7 @@ impl AppStore {
                 });
             }
             LocalMediaSort::MostPlayed => {
-                list.sort_by(|a, b| b.play_count.cmp(&a.play_count));
+                list.sort_by_key(|item| std::cmp::Reverse(item.play_count));
             }
         }
         list

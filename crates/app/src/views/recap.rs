@@ -528,10 +528,10 @@ fn render_story_stage(
 /// Renders the 8-segment clickable story progress bar along the top edge of the stage.
 fn render_story_progress_bar(store: AppStore, active_idx: usize, accent_hex: &str) -> View {
     let mut bar = view().w_full().flex_row().items_center().gap(px(6.0));
-    for idx in 0..RECAP_SLIDE_COUNT {
+    for (idx, visual) in SLIDE_VISUALS.iter().enumerate() {
         let is_active = idx == active_idx;
         let is_completed = idx < active_idx;
-        let seg_title = SLIDE_VISUALS[idx].title;
+        let seg_title = visual.title;
         let fill_color = if is_active {
             adaptive_color_from_hex(GLASS_WHITE, 1.0)
         } else if is_completed {

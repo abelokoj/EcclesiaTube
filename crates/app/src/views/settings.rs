@@ -8315,9 +8315,7 @@ fn subtitle_slider_cell(
     title: &'static str,
     value_label: impl Fn() -> SharedString + Copy + 'static,
     value: impl Fn() -> f64 + Copy + 'static,
-    min: f64,
-    max: f64,
-    step: f64,
+    (min, max, step): (f64, f64, f64),
     a11y_label: &'static str,
     on_change: impl Fn(f64) + 'static,
 ) -> impl IntoElement {
@@ -8999,9 +8997,7 @@ fn render_subtitle_studio_card(store: AppStore) -> impl IntoElement {
                                     store.settings.with(|s| s.player.subtitle_style.font_size),
                                 )
                             },
-                            16.0,
-                            96.0,
-                            1.0,
+                            (16.0, 96.0, 1.0),
                             "Subtitle font size",
                             move |v| {
                                 let size = (v.round() as u16).clamp(16, 96);
@@ -9025,9 +9021,7 @@ fn render_subtitle_studio_card(store: AppStore) -> impl IntoElement {
                                         .with(|s| s.player.subtitle_style.text_opacity),
                                 )
                             },
-                            20.0,
-                            100.0,
-                            5.0,
+                            (20.0, 100.0, 5.0),
                             "Subtitle text opacity",
                             move |v| {
                                 let op = (v.round() as u8).clamp(20, 100);
@@ -9049,9 +9043,7 @@ fn render_subtitle_studio_card(store: AppStore) -> impl IntoElement {
                                         .with(|s| s.player.subtitle_style.border_size),
                                 )
                             },
-                            0.0,
-                            8.0,
-                            0.2,
+                            (0.0, 8.0, 0.2),
                             "Subtitle outline width",
                             move |v| {
                                 let w = (((v * 5.0).round() / 5.0) as f32).clamp(0.0, 8.0);
@@ -9075,9 +9067,7 @@ fn render_subtitle_studio_card(store: AppStore) -> impl IntoElement {
                                         .with(|s| s.player.subtitle_style.border_opacity),
                                 )
                             },
-                            0.0,
-                            100.0,
-                            5.0,
+                            (0.0, 100.0, 5.0),
                             "Subtitle outline opacity",
                             move |v| {
                                 let op = (v.round() as u8).clamp(0, 100);
@@ -9101,9 +9091,7 @@ fn render_subtitle_studio_card(store: AppStore) -> impl IntoElement {
                                         .with(|s| s.player.subtitle_style.shadow_offset),
                                 )
                             },
-                            0.0,
-                            8.0,
-                            0.2,
+                            (0.0, 8.0, 0.2),
                             "Subtitle shadow depth",
                             move |v| {
                                 let depth = (((v * 5.0).round() / 5.0) as f32).clamp(0.0, 8.0);
@@ -9127,9 +9115,7 @@ fn render_subtitle_studio_card(store: AppStore) -> impl IntoElement {
                                         .with(|s| s.player.subtitle_style.shadow_opacity),
                                 )
                             },
-                            0.0,
-                            100.0,
-                            5.0,
+                            (0.0, 100.0, 5.0),
                             "Subtitle shadow opacity",
                             move |v| {
                                 let op = (v.round() as u8).clamp(0, 100);
@@ -9147,9 +9133,7 @@ fn render_subtitle_studio_card(store: AppStore) -> impl IntoElement {
                             move || {
                                 f64::from(store.settings.with(|s| s.player.subtitle_style.blur))
                             },
-                            0.0,
-                            10.0,
-                            0.2,
+                            (0.0, 10.0, 0.2),
                             "Subtitle edge blur",
                             move |v| {
                                 let blur = (((v * 5.0).round() / 5.0) as f32).clamp(0.0, 10.0);
@@ -9173,9 +9157,7 @@ fn render_subtitle_studio_card(store: AppStore) -> impl IntoElement {
                                         .with(|s| s.player.subtitle_style.background_opacity),
                                 )
                             },
-                            0.0,
-                            100.0,
-                            5.0,
+                            (0.0, 100.0, 5.0),
                             "Subtitle box opacity",
                             move |v| {
                                 let op = (v.round() as u8).clamp(0, 100);
@@ -9199,9 +9181,7 @@ fn render_subtitle_studio_card(store: AppStore) -> impl IntoElement {
                                         .with(|s| s.player.subtitle_style.letter_spacing),
                                 )
                             },
-                            -2.0,
-                            10.0,
-                            0.2,
+                            (-2.0, 10.0, 0.2),
                             "Subtitle letter spacing",
                             move |v| {
                                 let sp = (((v * 5.0).round() / 5.0) as f32).clamp(-2.0, 10.0);
@@ -9352,9 +9332,7 @@ fn render_subtitle_studio_card(store: AppStore) -> impl IntoElement {
                                         .with(|s| s.player.subtitle_style.vertical_pos_percent),
                                 )
                             },
-                            0.0,
-                            100.0,
-                            1.0,
+                            (0.0, 100.0, 1.0),
                             "Primary subtitle vertical position",
                             move |v| {
                                 let pos = (v.round() as u8).clamp(0, 100);
@@ -9378,9 +9356,7 @@ fn render_subtitle_studio_card(store: AppStore) -> impl IntoElement {
                                         .with(|s| s.player.subtitle_style.secondary_pos_percent),
                                 )
                             },
-                            0.0,
-                            100.0,
-                            1.0,
+                            (0.0, 100.0, 1.0),
                             "Secondary dual subtitle vertical position",
                             move |v| {
                                 let pos = (v.round() as u8).clamp(0, 100);
@@ -9400,9 +9376,7 @@ fn render_subtitle_studio_card(store: AppStore) -> impl IntoElement {
                                     store.settings.with(|s| s.player.subtitle_style.margin_x),
                                 )
                             },
-                            0.0,
-                            150.0,
-                            5.0,
+                            (0.0, 150.0, 5.0),
                             "Subtitle horizontal margin",
                             move |v| {
                                 let m = (v.round() as u16).clamp(0, 150);
@@ -9422,9 +9396,7 @@ fn render_subtitle_studio_card(store: AppStore) -> impl IntoElement {
                                     store.settings.with(|s| s.player.subtitle_style.margin_y),
                                 )
                             },
-                            0.0,
-                            150.0,
-                            5.0,
+                            (0.0, 150.0, 5.0),
                             "Subtitle vertical margin",
                             move |v| {
                                 let m = (v.round() as u16).clamp(0, 150);

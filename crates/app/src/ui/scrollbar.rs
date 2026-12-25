@@ -64,6 +64,12 @@ mod tests {
         assert_eq!(theme.min_thumb_length, px(SCROLLBAR_MIN_THUMB_PX));
         assert!(theme.vertical.is_some());
         assert!(theme.horizontal.is_some());
-        assert!(SCROLLBAR_RESTING_THUMB_PX < SCROLLBAR_EXPANDED_THUMB_PX);
+        let v_thumb = theme
+            .vertical
+            .as_ref()
+            .and_then(|v| v.thumb_class.as_deref())
+            .unwrap_or_default();
+        assert!(v_thumb.contains("w-1"));
+        assert!(v_thumb.contains("group-hover:w-full"));
     }
 }
