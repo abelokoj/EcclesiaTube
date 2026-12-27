@@ -1249,90 +1249,89 @@ pub(crate) fn render_playlist_grid_card(
         SharedString::from(pl.description.clone())
     };
 
-    let thumb_block =
-        view()
-            .w_full()
-            .gap(px(2.0))
-            // Subtle YouTube-style stacked playlist deck strip above the main cover thumbnail
-            .child(
-                view()
-                    .mx_3()
-                    .h(px(4.0))
-                    .rounded_md()
-                    .bg(move || theme().muted_foreground.opacity(0.28)),
-            )
-            .child(
-                button()
-                    .accessibility_label(title_str.clone())
-                    .on_press(move || store.open_remote_playlist(pid_open.clone()))
-                    .w_full()
-                    .h(move || {
-                        Length::from(px((store.grid_card_width_px(292.0) * 9.0 / 16.0).round()))
-                    })
-                    .when(is_modern, |b| b.rounded_xl())
-                    .bg(move || {
-                        theme()
-                            .color("video-stage")
-                            .unwrap_or_else(|| AdaptiveColor::from(black()))
-                    })
-                    .overflow_hidden()
-                    .relative()
-                    .child(
-                        view()
-                            .flex_1()
+    let thumb_block = view()
+        .w_full()
+        .gap(px(2.0))
+        // Subtle YouTube-style stacked playlist deck strip above the main cover thumbnail
+        .child(
+            view()
+                .mx_3()
+                .h(px(4.0))
+                .rounded_md()
+                .bg(move || theme().muted_foreground.opacity(0.28)),
+        )
+        .child(
+            button()
+                .accessibility_label(title_str.clone())
+                .on_press(move || store.open_remote_playlist(pid_open.clone()))
+                .w_full()
+                .h(move || {
+                    Length::from(px((store.grid_card_width_px(292.0) * 9.0 / 16.0).round()))
+                })
+                .when(is_modern, |b| b.rounded_xl())
+                .bg(move || {
+                    theme()
+                        .color("video-stage")
+                        .unwrap_or_else(|| AdaptiveColor::from(black()))
+                })
+                .overflow_hidden()
+                .relative()
+                .child(
+                    view()
+                        .flex_1()
+                        .w_full()
+                        .h_full()
+                        .items_center()
+                        .justify_center()
+                        .child(icon_svg(IconId::Playlists, palette_fn, "hud-muted", 32.0)),
+                )
+                .child(match (thumb_url, blur_thumbs) {
+                    (Some(url), false) => Some(
+                        image(url)
+                            .absolute()
+                            .inset_0()
                             .w_full()
                             .h_full()
-                            .items_center()
-                            .justify_center()
-                            .child(icon_svg(IconId::Playlists, palette_fn, "hud-muted", 32.0)),
-                    )
-                    .child(match (thumb_url, blur_thumbs) {
-                        (Some(url), false) => Some(
-                            image(url)
-                                .absolute()
-                                .inset_0()
-                                .w_full()
-                                .h_full()
-                                .object_fit(ResizeMode::Cover),
-                        ),
-                        _ => None,
-                    })
-                    .child(
-                        view()
-                            .absolute()
-                            .bottom_2()
-                            .right_2()
-                            .flex_row()
-                            .items_center()
-                            .gap_1()
-                            .px(px(7.0))
-                            .py(px(3.0))
-                            .rounded_sm()
-                            .bg(move || {
-                                theme()
-                                    .color("hud-scrim")
-                                    .unwrap_or_else(|| AdaptiveColor::from(black()))
-                                    .opacity(0.88)
-                            })
-                            .child(icon_svg(
-                                IconId::Playlists,
-                                palette_fn,
-                                "hud-foreground",
-                                12.0,
-                            ))
-                            .child(
-                                text(count_label)
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .tabular_nums()
-                                    .text_color(move || {
-                                        theme()
-                                            .color("hud-foreground")
-                                            .unwrap_or_else(|| theme().primary_foreground)
-                                    }),
-                            ),
+                            .object_fit(ResizeMode::Cover),
                     ),
-            );
+                    _ => None,
+                })
+                .child(
+                    view()
+                        .absolute()
+                        .bottom_2()
+                        .right_2()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .px(px(7.0))
+                        .py(px(3.0))
+                        .rounded_sm()
+                        .bg(move || {
+                            theme()
+                                .color("hud-scrim")
+                                .unwrap_or_else(|| AdaptiveColor::from(black()))
+                                .opacity(0.88)
+                        })
+                        .child(icon_svg(
+                            IconId::Playlists,
+                            palette_fn,
+                            "hud-foreground",
+                            12.0,
+                        ))
+                        .child(
+                            text(count_label)
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .tabular_nums()
+                                .text_color(move || {
+                                    theme()
+                                        .color("hud-foreground")
+                                        .unwrap_or_else(|| theme().primary_foreground)
+                                }),
+                        ),
+                ),
+        );
 
     let meta_row = view()
         .flex_row()
