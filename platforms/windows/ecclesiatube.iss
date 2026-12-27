@@ -12,6 +12,9 @@
 #ifndef ReleaseDate
   #define ReleaseDate "2026-12-23"
 #endif
+#ifndef Arch
+  #define Arch "x64"
+#endif
 #ifndef OutDir
   #define OutDir "..\..\dist"
 #endif
@@ -19,7 +22,7 @@
   #define BinDir "..\..\target\release"
 #endif
 #ifndef OutputBase
-  #define OutputBase "EcclesiaTube-v" + AppVersion + "-" + ReleaseDate + "-win-x64-setup"
+  #define OutputBase "EcclesiaTube-v" + AppVersion + "-" + ReleaseDate + "-win-" + Arch + "-setup"
 #endif
 #define AppPublisher "EccleSoft Labs"
 #define AppURL "https://github.com/abelokoj/EcclesiaTube"
@@ -44,15 +47,23 @@ OutputDir={#OutDir}
 OutputBaseFilename={#OutputBase}
 SetupIconFile=ecclesiatube.ico
 UninstallDisplayIcon={app}\{#AppExeName}
-ArchitecturesAllowed=x64compatible arm64
-ArchitecturesInstallIn64BitMode=x64compatible arm64
+#if Arch == "arm64"
+ArchitecturesAllowed=arm64
+ArchitecturesInstallIn64BitMode=arm64
+#elif Arch == "x86"
+; 32-bit build runs natively on 32-bit Windows 10 and via WOW64 on 64-bit x64/ARM64 Windows
+#else
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+#endif
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 ChangesEnvironment=yes
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
-MinVersion=10.0.19041
+; Windows 10 1703 (Creators Update, build 15063) through Windows 11 / Server 2019-2025
+MinVersion=10.0.15063
 CloseApplications=force
 
 [Languages]
@@ -66,6 +77,13 @@ Name: "addtopath"; Description: "Add ecclesiatube-cli to user PATH (requires new
 [Files]
 Source: "{#BinDir}\ecclesiatube.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BinDir}\ecclesiatube-cli.exe"; DestDir: "{app}\bin"; DestName: "{#CliExeName}"; Flags: ignoreversion
+#ifdef CrtDir
+Source: "{#CrtDir}\msvcp140.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#CrtDir}\vcruntime140.dll"; DestDir: "{app}"; Flags: ignoreversion
+#if Arch != "x86"
+Source: "{#CrtDir}\vcruntime140_1.dll"; DestDir: "{app}"; Flags: ignoreversion
+#endif
+#endif
 Source: "ecclesiatube.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "app_icons\app-icon-*.ico"; DestDir: "{app}\app_icons"; Flags: ignoreversion
 

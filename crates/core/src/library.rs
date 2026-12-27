@@ -96,6 +96,9 @@ pub struct Subscription {
     pub channel_name: String,
     /// Cached channel avatar URL.
     pub avatar_url: Option<String>,
+    /// Cached channel subscriber count when publicly disclosed.
+    #[serde(default)]
+    pub subscriber_count: Option<u64>,
     /// Optional folder assignment within the active profile.
     pub folder_id: Option<FolderId>,
     /// Conditional HTTP ETag for RSS polling.

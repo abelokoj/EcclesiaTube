@@ -2025,6 +2025,7 @@ impl AppStore {
                 channel_id: ch1.clone(),
                 channel_name: "Open Systems Lab".to_owned(),
                 avatar_url: None,
+                subscriber_count: Some(142_000),
                 folder_id: Some(folder_id.clone()),
                 rss_etag: None,
                 subscribed_at_unix: now - 172_800,
@@ -2033,6 +2034,7 @@ impl AppStore {
                 channel_id: ch2.clone(),
                 channel_name: "Media Graphics Notes".to_owned(),
                 avatar_url: None,
+                subscriber_count: Some(86_400),
                 folder_id: Some(folder_id),
                 rss_etag: None,
                 subscribed_at_unix: now - 86_400,
@@ -2041,6 +2043,7 @@ impl AppStore {
                 channel_id: ch3.clone(),
                 channel_name: "Audio DSP Workshop".to_owned(),
                 avatar_url: None,
+                subscriber_count: Some(54_200),
                 folder_id: None,
                 rss_etag: None,
                 subscribed_at_unix: now - 43_200,
@@ -3277,16 +3280,42 @@ impl AppStore {
         }
     }
 
-    /// Closes tab `tab_id` (always keeping at least one tab open) and pushes it to `closed_tabs`.
+    /// Closes tab `tab_id` and pushes it to `closed_tabs`. When `tab_id` is the sole remaining
+    /// tab, resets it cleanly back to the active workspace home route instead of closing the window.
     pub(crate) fn close_tab(&self, tab_id: &TabId) {
         let mut next_active: Option<TabId> = None;
         let mut removed_tab: Option<WorkspaceTab> = None;
+        let mut closed_watch = false;
+        let home_route = if self.is_local_workspace_untracked() {
+            AppRoute::LocalMedia
+        } else {
+            AppRoute::Subscriptions
+        };
+        let home_title = if matches!(home_route, AppRoute::LocalMedia) {
+            "Local Media".to_owned()
+        } else {
+            self.tr("nav.subscriptions").to_string()
+        };
+
         self.tabs.update(|tabs| {
             if tabs.len() <= 1 {
+                if let Some(only) = tabs.first_mut()
+                    && &only.id == tab_id
+                    && !only.pinned
+                    && only.route != home_route
+                {
+                    closed_watch = matches!(only.route, AppRoute::Watch(_));
+                    removed_tab = Some(only.clone());
+                    only.route = home_route.clone();
+                    only.title = home_title.clone();
+                    only.playing_audio = false;
+                    only.muted = false;
+                }
                 return;
             }
             if let Some(idx) = tabs.iter().position(|t| &t.id == tab_id) {
                 let removed = tabs.remove(idx);
+                closed_watch = matches!(removed.route, AppRoute::Watch(_));
                 removed_tab = Some(removed);
                 let fallback = idx.min(tabs.len() - 1);
                 next_active = Some(tabs[fallback].id.clone());
@@ -3300,6 +3329,34 @@ impl AppStore {
         {
             self.active_tab_id.set(next);
         }
+        if closed_watch
+            && !matches!(self.current_route_untracked(), AppRoute::Watch(_))
+            && let Some(engine) = self.mpv_engine_arc()
+        {
+            let _ = engine.set_paused(true);
+            self.playback.update(|p| p.state = PlaybackState::Paused);
+            self.sync_sleep_inhibitor();
+        }
+    }
+
+    /// Closes all non-pinned tabs except `keep_tab_id`, pushing them onto `closed_tabs`.
+    pub(crate) fn close_other_tabs(&self, keep_tab_id: &TabId) {
+        let mut removed = Vec::new();
+        self.tabs.update(|tabs| {
+            let mut kept = Vec::with_capacity(tabs.len());
+            for tab in tabs.drain(..) {
+                if &tab.id == keep_tab_id || tab.pinned {
+                    kept.push(tab);
+                } else {
+                    removed.push(tab);
+                }
+            }
+            *tabs = kept;
+        });
+        if !removed.is_empty() {
+            self.closed_tabs.update(|stack| stack.extend(removed));
+        }
+        self.active_tab_id.set(keep_tab_id.clone());
     }
 
     /// Reopens the most recently closed tab (`Ctrl+Shift+T`).
@@ -3687,7 +3744,7 @@ impl AppStore {
                             name: sub.channel_name.clone(),
                             handle: None,
                             avatar_url: sub.avatar_url.clone(),
-                            subscriber_count: None,
+                            subscriber_count: sub.subscriber_count,
                             is_verified: true,
                         }));
                     }
@@ -5647,11 +5704,13 @@ impl AppStore {
                 if let Some(details) = details_opt {
                     let resolved_title = details.summary.name.clone();
                     let resolved_avatar = details.summary.avatar_url.clone();
+                    let resolved_subs = details.summary.subscriber_count;
                     this.active_channel.set(Some(details));
                     this.sync_subscription_avatar(
                         &channel_id,
                         resolved_avatar,
                         (!resolved_title.trim().is_empty()).then_some(resolved_title.as_str()),
+                        resolved_subs,
                     );
                     if !resolved_title.trim().is_empty() {
                         this.set_tab_title_for_route(
@@ -5721,6 +5780,7 @@ impl AppStore {
                 channel_id: channel_id.clone(),
                 channel_name: channel_name.clone(),
                 avatar_url: self.resolve_known_channel_avatar(&channel_id),
+                subscriber_count: self.resolve_known_channel_subscriber_count(&channel_id),
                 folder_id: self.selected_folder_id.get_untracked(),
                 rss_etag: None,
                 subscribed_at_unix: unix_now(),
@@ -5734,12 +5794,36 @@ impl AppStore {
             self.status_toast
                 .set(Some(format!("Subscribed to {channel_name}")));
             if !self.is_in_memory {
-                if sub.avatar_url.is_none() {
+                if sub.avatar_url.is_none() || sub.subscriber_count.is_none() {
                     self.backfill_missing_subscription_avatars();
                 }
                 self.refresh_feeds();
             }
         }
+    }
+
+    fn resolve_known_channel_subscriber_count(&self, channel_id: &ChannelId) -> Option<u64> {
+        self.active_channel
+            .with_untracked(|ch| {
+                ch.as_ref()
+                    .filter(|d| &d.summary.id == channel_id)
+                    .and_then(|d| d.summary.subscriber_count)
+            })
+            .or_else(|| {
+                self.search_results.with_untracked(|sr| {
+                    sr.items.iter().find_map(|item| match item {
+                        SearchResultItem::Channel(c) if &c.id == channel_id => c.subscriber_count,
+                        _ => None,
+                    })
+                })
+            })
+            .or_else(|| {
+                self.subscriptions.with_untracked(|subs| {
+                    subs.iter()
+                        .find(|s| &s.channel_id == channel_id)
+                        .and_then(|s| s.subscriber_count)
+                })
+            })
     }
 
     fn resolve_known_channel_avatar(&self, channel_id: &ChannelId) -> Option<String> {
@@ -5773,20 +5857,21 @@ impl AppStore {
             })
     }
 
-    /// Updates a subscribed channel's cached avatar URL (and optionally display name) in memory
-    /// and SQLite whenever fresher metadata arrives from YouTube.
+    /// Updates a subscribed channel's cached avatar URL, display name, and subscriber count in
+    /// memory and SQLite whenever fresher metadata arrives from YouTube.
     pub(crate) fn sync_subscription_avatar(
         &self,
         channel_id: &ChannelId,
         avatar_url: Option<String>,
         resolved_name: Option<&str>,
+        subscriber_count: Option<u64>,
     ) {
-        let Some(next_avatar) = avatar_url
+        let next_avatar = avatar_url
             .map(|u| u.trim().to_owned())
-            .filter(|u| !u.is_empty())
-        else {
+            .filter(|u| !u.is_empty());
+        if next_avatar.is_none() && subscriber_count.is_none() {
             return;
-        };
+        }
         let mut updated_sub: Option<Subscription> = None;
         self.subscriptions.update(|subs| {
             if let Some(sub) = subs.iter_mut().find(|s| &s.channel_id == channel_id) {
@@ -5796,9 +5881,18 @@ impl AppStore {
                     .is_some_and(|n| {
                         sub.channel_name == sub.channel_id.as_str() && n != sub.channel_name
                     });
-                let avatar_changed = sub.avatar_url.as_deref() != Some(next_avatar.as_str());
-                if avatar_changed || name_changed {
-                    sub.avatar_url = Some(next_avatar.clone());
+                let avatar_changed = next_avatar
+                    .as_deref()
+                    .is_some_and(|url| sub.avatar_url.as_deref() != Some(url));
+                let subs_changed =
+                    subscriber_count.is_some() && sub.subscriber_count != subscriber_count;
+                if avatar_changed || name_changed || subs_changed {
+                    if let Some(ref url) = next_avatar {
+                        sub.avatar_url = Some(url.clone());
+                    }
+                    if let Some(count) = subscriber_count {
+                        sub.subscriber_count = Some(count);
+                    }
                     if name_changed
                         && let Some(n) = resolved_name.map(str::trim).filter(|n| !n.is_empty())
                     {
@@ -5818,8 +5912,9 @@ impl AppStore {
         }
     }
 
-    /// Lazily resolves missing YouTube channel avatar URLs in the background for already-subscribed
-    /// channels so the left sidebar displays real channel icons without manual visits.
+    /// Lazily resolves missing YouTube channel avatars and subscriber counts in the background for
+    /// already-subscribed channels so the left sidebar displays real channel icons and subscriber
+    /// counts in hover tooltips without manual visits.
     pub(crate) fn backfill_missing_subscription_avatars(&self) {
         if self.is_in_memory {
             return;
@@ -5827,11 +5922,14 @@ impl AppStore {
         let missing: Vec<ChannelId> = self.subscriptions.with_untracked(|subs| {
             subs.iter()
                 .filter(|s| {
-                    s.avatar_url
+                    let avatar_missing = s
+                        .avatar_url
                         .as_deref()
                         .map(str::trim)
                         .unwrap_or("")
-                        .is_empty()
+                        .is_empty();
+                    let subs_missing = s.subscriber_count.is_none();
+                    (avatar_missing || subs_missing)
                         && s.channel_id.as_str().starts_with("UC")
                         && s.channel_id.as_str().len() == 24
                 })
@@ -5848,21 +5946,27 @@ impl AppStore {
         let this = *self;
         self.spawn_on_root(async move {
             let fetched = blocking(move || {
-                let mut found: Vec<(ChannelId, Option<String>, String)> = Vec::new();
+                let mut found: Vec<(ChannelId, Option<String>, String, Option<u64>)> = Vec::new();
                 for cid in missing {
                     if let Ok(details) = router.fetch_channel_details(&cid)
-                        && details.summary.avatar_url.is_some()
+                        && (details.summary.avatar_url.is_some()
+                            || details.summary.subscriber_count.is_some())
                     {
-                        found.push((cid, details.summary.avatar_url, details.summary.name));
+                        found.push((
+                            cid,
+                            details.summary.avatar_url,
+                            details.summary.name,
+                            details.summary.subscriber_count,
+                        ));
                     }
                 }
                 found
             })
             .await;
             if let Ok(items) = fetched {
-                for (cid, avatar_url, name) in items {
+                for (cid, avatar_url, name, subscriber_count) in items {
                     let resolved = (!name.trim().is_empty()).then_some(name.as_str());
-                    this.sync_subscription_avatar(&cid, avatar_url, resolved);
+                    this.sync_subscription_avatar(&cid, avatar_url, resolved, subscriber_count);
                 }
             }
         });

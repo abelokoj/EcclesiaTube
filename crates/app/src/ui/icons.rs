@@ -134,8 +134,10 @@ pub enum IconId {
     Grid,
     /// List layout.
     ListView,
-    /// Pin tab.
+    /// Pin tab / Pinned HUD thumbtack.
     Pin,
+    /// Tilted unlocked pin indicating taskbar-style HUD auto-hide.
+    PinAutoHide,
     /// Overflow vertical dots.
     More,
 
@@ -170,6 +172,8 @@ pub enum IconId {
     AudioOnly,
     /// Theater wide frame.
     Theater,
+    /// Expand player frame with corner brackets (below-player enhancement bar).
+    ExpandPlayer,
     /// Fullscreen expand corners.
     Fullscreen,
     /// Corner mini-player dock.
@@ -340,6 +344,7 @@ impl IconId {
             | Self::SpeedDown
             | Self::SpeedUp
             | Self::Pin
+            | Self::PinAutoHide
             | Self::Loop
             | Self::Scissors
             | Self::Repeat
@@ -356,6 +361,7 @@ impl IconId {
             | Self::Captions
             | Self::AudioOnly
             | Self::Theater
+            | Self::ExpandPlayer
             | Self::Fullscreen
             | Self::MiniPlayer
             | Self::PictureInPicture
@@ -449,7 +455,7 @@ impl IconId {
             ),
             Self::Settings => (
                 "round",
-                r#"<circle cx="12" cy="12" r="3"/><path d="M12 2c.93 0 1.4 0 1.77.15a2.4 2.4 0 0 1 1.08 1.08c.09.23.13.49.14.87.02.56.31 1.07.79 1.35.48.28 1.07.27 1.57.01.33-.18.58-.28.82-.31a2.4 2.4 0 0 1 1.48.4c.31.24.55.64 1.01 1.45.47.81.7 1.21.75 1.6a2.4 2.4 0 0 1-.4 1.48c-.14.19-.35.36-.67.56-.47.3-.78.8-.78 1.36s.31 1.06.78 1.36c.32.2.53.37.67.56.32.42.47.95.4 1.48-.05.39-.28.79-.75 1.6-.46.81-.7 1.21-1.01 1.45a2.4 2.4 0 0 1-1.48.4c-.24-.03-.49-.13-.82-.31-.5-.26-1.09-.27-1.57.01-.48.28-.77.79-.79 1.35-.01.38-.05.64-.14.87a2.4 2.4 0 0 1-1.08 1.08C13.4 22 12.93 22 12 22s-1.4 0-1.77-.15a2.4 2.4 0 0 1-1.08-1.08c-.09-.23-.13-.49-.14-.87-.02-.56-.31-1.07-.79-1.35-.48-.28-1.07-.27-1.57-.01-.33.18-.58.28-.82.31a2.4 2.4 0 0 1-1.48-.4c-.31-.24-.55-.64-1.01-1.45-.47-.81-.7-1.21-.75-1.6a2.4 2.4 0 0 1 .4-1.48c.14-.19.35-.36.67-.56.47-.3.78-.8.78-1.36s-.31-1.06-.78-1.36c-.32-.2-.53-.37-.67-.56a2.4 2.4 0 0 1-.4-1.48c.05-.39.28-.79.75-1.6.46-.81.7-1.21 1.01-1.45a2.4 2.4 0 0 1 1.48-.4c.24.03.49.13.82.31.5.26 1.09.27 1.57-.01.48-.28.77-.79.79-1.35.01-.38.05-.64.14-.87a2.4 2.4 0 0 1 1.08-1.08C10.6 2 11.07 2 12 2Z"/>"#,
+                r#"<circle cx="12" cy="12" r="5.6" stroke-width="2.4"/><circle cx="12" cy="12" r="2.7" stroke-width="1.3"/><path d="M12 5.9V3.1M15.59 7.07l1.64-2.26M17.8 10.12l2.66-.86M17.8 13.88l2.66.86M15.59 16.93l1.64 2.26M12 18.1v2.8M8.41 16.93l-1.64 2.26M6.2 13.88l-2.66.86M6.2 10.12l-2.66-.86M8.41 7.07L6.77 4.81" stroke-width="2.1" stroke-linecap="butt"/>"#,
             ),
             Self::Profile => (
                 "round",
@@ -496,7 +502,11 @@ impl IconId {
             ),
             Self::Pin => (
                 "round",
-                r#"<path d="M12 17v5M8 4h8l-1 5 3 3v2H6v-2l3-3-1-5z"/>"#,
+                r#"<path d="M12 16.5V21" stroke-width="2"/><path d="M8.5 4h7l-.8 5 2.8 3v2H6.5v-2l2.8-3-.8-5Z" fill="currentColor" stroke-width="1.6"/>"#,
+            ),
+            Self::PinAutoHide => (
+                "round",
+                r#"<g transform="rotate(38 12 12)"><path d="M12 16.5V21" stroke-width="1.9"/><path d="M8.5 4.5h7l-.8 4.8 2.8 2.9v1.8H6.5v-1.8l2.8-2.9-.8-4.8Z" stroke-width="1.9"/></g>"#,
             ),
             Self::More => (
                 "round",
@@ -505,47 +515,47 @@ impl IconId {
 
             Self::Play => (
                 "round",
-                r#"<polygon points="7,4.5 19.5,12 7,19.5" fill="currentColor"/>"#,
+                r#"<path d="M7.5 5.2L19 12 7.5 18.8Z" fill="currentColor" stroke-width="1.3"/>"#,
             ),
             Self::Pause => (
                 "round",
-                r#"<rect x="6" y="4.5" width="4" height="15" rx="1" fill="currentColor"/><rect x="14" y="4.5" width="4" height="15" rx="1" fill="currentColor"/>"#,
+                r#"<rect x="6.4" y="4.8" width="3.8" height="14.4" rx="1.2" fill="currentColor" stroke="none"/><rect x="13.8" y="4.8" width="3.8" height="14.4" rx="1.2" fill="currentColor" stroke="none"/>"#,
             ),
             Self::SkipBack => (
                 "round",
-                r#"<polygon points="18,5 9,12 18,19" fill="currentColor"/><path d="M6 5v14"/>"#,
+                r#"<rect x="5.4" y="5.4" width="2.2" height="13.2" rx="0.9" fill="currentColor" stroke="none"/><path d="M18.4 6L9.4 12l9 6Z" fill="currentColor" stroke-width="1.2"/>"#,
             ),
             Self::SkipForward => (
                 "round",
-                r#"<polygon points="6,5 15,12 6,19" fill="currentColor"/><path d="M18 5v14"/>"#,
+                r#"<path d="M5.6 6l9 6-9 6Z" fill="currentColor" stroke-width="1.2"/><rect x="16.4" y="5.4" width="2.2" height="13.2" rx="0.9" fill="currentColor" stroke="none"/>"#,
             ),
             Self::VolumeHigh => (
                 "round",
-                r#"<polygon points="4,9 8.5,9 13,5 13,19 8.5,15 4,15"/><path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/>"#,
+                r#"<path d="M4.4 9.2h3.4l4.7-4c.5-.4 1.2-.1 1.2.5v12.6c0 .6-.7.9-1.2.5l-4.7-4H4.4c-.6 0-1-.4-1-1v-3.6c0-.6.4-1 1-1Z" fill="currentColor" stroke="none"/><path d="M16.5 8.8a4.6 4.6 0 0 1 0 6.4M19.1 6.2a8.2 8.2 0 0 1 0 11.6" stroke-width="1.9"/>"#,
             ),
             Self::VolumeMute => (
                 "round",
-                r#"<polygon points="4,9 8.5,9 13,5 13,19 8.5,15 4,15"/><path d="M16.5 9.5l5 5M21.5 9.5l-5 5"/>"#,
+                r#"<path d="M4.4 9.2h3.4l4.7-4c.5-.4 1.2-.1 1.2.5v12.6c0 .6-.7.9-1.2.5l-4.7-4H4.4c-.6 0-1-.4-1-1v-3.6c0-.6.4-1 1-1Z" fill="currentColor" stroke="none"/><path d="M16.4 9.5l4.8 5M21.2 9.5l-4.8 5" stroke-width="2"/>"#,
             ),
             Self::Captions => (
                 "round",
-                r#"<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 13h4M13 13h4M7 16h6"/>"#,
+                r#"<rect x="2.5" y="5" width="19" height="14" rx="2.4" stroke-width="2"/><path d="M11.05 10.1a2.35 2.35 0 1 0 0 3.8M16.68 10.1a2.35 2.35 0 1 0 0 3.8" stroke-width="1.9"/>"#,
             ),
             Self::Speed => (
                 "round",
-                r#"<path d="M4.2 17.5a8.5 8.5 0 1 1 15.6 0H4.2Z"/><path d="M12 15.5l4.2-4.6"/><circle cx="12" cy="15.5" r="1.3" fill="currentColor" stroke="none"/>"#,
+                r#"<path d="M19.23 10.28A7.8 7.8 0 0 1 17.98 18.21H6.02A7.8 7.8 0 0 1 15.66 6.31" stroke-width="2.2"/><circle cx="11.8" cy="14.4" r="1.85" fill="currentColor" stroke="none"/><polygon points="10.82,13.47 18.8,7 12.78,15.33" fill="currentColor" stroke="none"/>"#,
             ),
             Self::SpeedDown => (
                 "round",
-                r#"<path d="M4.5 17.5A7.5 7.5 0 0 1 11 8.6"/><path d="M18.6 15.2a7.5 7.5 0 0 1-.8 2.3H4.5"/><path d="M11.5 15.5l-2.8-3.2"/><circle cx="11.5" cy="15.5" r="1.2" fill="currentColor" stroke="none"/><circle cx="17.5" cy="8.5" r="3.8"/><path d="M15.8 8.5h3.4"/>"#,
+                r#"<path d="M19.38 12.97A7.6 7.6 0 0 1 17.62 18.39H5.98A7.6 7.6 0 0 1 4.75 10.65M8 6.92A7.6 7.6 0 0 1 11.8 5.9" stroke-width="2.15"/><circle cx="12" cy="14.6" r="1.8" fill="currentColor" stroke="none"/><polygon points="11,15.5 5.1,7.4 13,13.7" fill="currentColor" stroke="none"/><path d="M17.2 3.2a4.2 4.2 0 1 0 0 8.4 4.2 4.2 0 1 0 0-8.4ZM14.9 6.65h4.6v1.5h-4.6v-1.5Z" fill="currentColor" fill-rule="evenodd" stroke="none"/>"#,
             ),
             Self::SpeedUp => (
                 "round",
-                r#"<path d="M13 8.6a7.5 7.5 0 0 1 6.5 8.9H6.2a7.5 7.5 0 0 1-.8-2.3"/><path d="M12.5 15.5l3.2-3.2"/><circle cx="12.5" cy="15.5" r="1.2" fill="currentColor" stroke="none"/><circle cx="6.5" cy="8.5" r="3.8"/><path d="M4.8 8.5h3.4M6.5 6.8v3.4"/>"#,
+                r#"<path d="M19.25 10.65A7.6 7.6 0 0 1 18.02 18.39H6.38A7.6 7.6 0 0 1 4.62 12.97M12.2 5.9a7.6 7.6 0 0 1 3.8 1.02" stroke-width="2.15"/><circle cx="12" cy="14.6" r="1.8" fill="currentColor" stroke="none"/><polygon points="11,13.7 18.9,7.4 13,15.5" fill="currentColor" stroke="none"/><path d="M6.8 3.2a4.2 4.2 0 1 0 0 8.4 4.2 4.2 0 1 0 0-8.4ZM6.05 5.1h1.5v1.55H9.1v1.5H7.55V9.7h-1.5V8.15H4.5v-1.5h1.55V5.1Z" fill="currentColor" fill-rule="evenodd" stroke="none"/>"#,
             ),
             Self::StopSquare => (
-                "round",
-                r#"<rect x="6" y="6" width="12" height="12" rx="1.2" fill="currentColor" stroke="none"/>"#,
+                "miter",
+                r#"<rect x="5" y="5" width="14" height="14" fill="currentColor" stroke="none"/>"#,
             ),
             Self::BackToTab => (
                 "round",
@@ -561,19 +571,23 @@ impl IconId {
             ),
             Self::Theater => (
                 "round",
-                r#"<rect x="2.5" y="5.5" width="19" height="13" rx="2"/><path d="M6.5 9.5v5M17.5 9.5v5"/>"#,
+                r#"<rect x="2.5" y="4.5" width="19" height="15" rx="2.4" stroke-width="2"/><path d="M2.5 16h19" stroke-width="1.8"/><path d="M9.6 8L6.8 10.4l2.8 2.4M14.4 8l2.8 2.4-2.8 2.4" stroke-width="1.95"/>"#,
+            ),
+            Self::ExpandPlayer => (
+                "miter",
+                r#"<rect x="3" y="5" width="18" height="14" stroke-width="2.1"/><path d="M6.5 11.2V8.2h3M17.5 12.8v3h-3" stroke-width="2.1" stroke-linecap="square"/>"#,
             ),
             Self::Fullscreen => (
                 "round",
-                r#"<path d="M3.5 9V5a1.5 1.5 0 0 1 1.5-1.5h4M20.5 9V5a1.5 1.5 0 0 0-1.5-1.5h-4M3.5 15v4A1.5 1.5 0 0 0 5 20.5h4M20.5 15v4a1.5 1.5 0 0 1-1.5 1.5h-4"/>"#,
+                r#"<path d="M4.6 9.6V4.6h5M4.6 4.6l5.6 5.6M19.4 14.4v5h-5M19.4 19.4l-5.6-5.6" stroke-width="2.1"/>"#,
             ),
             Self::MiniPlayer => (
                 "round",
-                r#"<rect x="3" y="4" width="18" height="16" rx="2"/><rect x="11.5" y="11.5" width="7.5" height="5.5" rx="1" fill="currentColor"/>"#,
+                r#"<rect x="2.5" y="4.5" width="19" height="15" rx="2.4" stroke-width="2"/><rect x="11.6" y="11.2" width="7.2" height="5.4" rx="1.1" fill="currentColor" stroke="none"/>"#,
             ),
             Self::PictureInPicture => (
-                "round",
-                r#"<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 11V8.5h2.5M7 8.5l4.2 4.2"/><path d="M17 13v2.5h-2.5"/>"#,
+                "miter",
+                r#"<rect x="7" y="8.5" width="14" height="11" stroke-width="2.1"/><rect x="3" y="3.8" width="2" height="2" fill="currentColor" stroke="none"/><rect x="6.1" y="3.8" width="2" height="2" fill="currentColor" stroke="none"/><rect x="9.2" y="3.8" width="2" height="2" fill="currentColor" stroke="none"/><rect x="12.3" y="3.8" width="2" height="2" fill="currentColor" stroke="none"/><rect x="15.4" y="3.8" width="2" height="2" fill="currentColor" stroke="none"/><rect x="3" y="6.8" width="2" height="2" fill="currentColor" stroke="none"/><rect x="3" y="9.8" width="2" height="2" fill="currentColor" stroke="none"/><rect x="3" y="12.8" width="2" height="2" fill="currentColor" stroke="none"/><rect x="3" y="15.8" width="2" height="2" fill="currentColor" stroke="none"/>"#,
             ),
             Self::Loop => (
                 "round",
@@ -585,7 +599,7 @@ impl IconId {
             ),
             Self::Screenshot => (
                 "round",
-                r#"<path d="M4 8a2 2 0 0 1 2-2h2.5l1.5-2h4l1.5 2H18a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8z"/><circle cx="12" cy="13" r="3.5"/>"#,
+                r#"<path d="M3.5 8.2a1.8 1.8 0 0 1 1.8-1.8h2.6l1.3-2h5.6l1.3 2h2.6a1.8 1.8 0 0 1 1.8 1.8v9.4a1.8 1.8 0 0 1-1.8 1.8H5.3a1.8 1.8 0 0 1-1.8-1.8V8.2Z" stroke-width="2.15"/><circle cx="12" cy="13" r="3.5" stroke-width="2.15"/>"#,
             ),
             Self::ExternalLink => (
                 "round",
@@ -594,23 +608,23 @@ impl IconId {
             Self::Stats => ("round", r#"<path d="M4 19h16M7 16v-5M12 16V7M17 16v-8"/>"#),
             Self::VolumeBoost => (
                 "round",
-                r#"<polygon points="12.8,6.2 9.4,12.6 12.1,12.6 11.2,17.8 14.8,11.3 12.1,11.3" fill="currentColor" stroke="none"/><path d="M7.5 8.5a5.5 5.5 0 0 0 0 7M16.5 8.5a5.5 5.5 0 0 1 0 7M4.8 6a9 9 0 0 0 0 12M19.2 6a9 9 0 0 1 0 12"/>"#,
+                r#"<polygon points="13.4,5.6 8.8,13 12,13 10.6,18.4 15.2,11 12,11" fill="currentColor" stroke="none"/><path d="M7.5 8.2a5.8 5.8 0 0 0 0 7.6M4.7 5.4a9.4 9.4 0 0 0 0 13.2M16.5 8.2a5.8 5.8 0 0 1 0 7.6M19.3 5.4a9.4 9.4 0 0 1 0 13.2" stroke-width="2"/>"#,
             ),
             Self::Sliders => (
                 "round",
                 r#"<path d="M4 7h16M4 12h16M4 17h16"/><circle cx="9" cy="7" r="2" fill="currentColor"/><circle cx="15" cy="12" r="2" fill="currentColor"/><circle cx="10" cy="17" r="2" fill="currentColor"/>"#,
             ),
             Self::VideoFilters => (
-                "round",
-                r#"<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10.5 8l.9 2.6 2.6.9-2.6.9-.9 2.6-.9-2.6-2.6-.9 2.6-.9.9-2.6Z" fill="currentColor" stroke="none"/><path d="M16.2 11.2l.55 1.45 1.45.55-1.45.55-.55 1.45-.55-1.45-1.45-.55 1.45-.55.55-1.45Z" fill="currentColor" stroke="none"/>"#,
+                "miter",
+                r#"<rect x="3" y="5" width="18" height="14" stroke-width="2.1"/><path d="M9.6 9.9l.95 2.55 2.55.95-2.55.95-.95 2.55-.95-2.55-2.55-.95 2.55-.95.95-2.55Z" fill="currentColor" stroke="none"/><path d="M15.2 7.3l.68 1.82 1.82.68-1.82.68-.68 1.82-.68-1.82-1.82-.68 1.82-.68.68-1.82Z" fill="currentColor" stroke="none"/>"#,
             ),
             Self::FlipHorizontal => (
-                "round",
-                r#"<path d="M12 3.5v17"/><path d="M9.5 6.5H6a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h3.5Z"/><path d="M14.5 6.5h2M18.5 6.5h.5v1.5M19 11v2M19 16v1.5h-.5M14.5 17.5h2"/>"#,
+                "miter",
+                r#"<path d="M9.2 5H5v14h4.2M12 3v18" stroke-width="2.1" stroke-linecap="butt"/><rect x="14.4" y="4" width="2" height="2" fill="currentColor" stroke="none"/><rect x="17.4" y="4" width="2" height="2" fill="currentColor" stroke="none"/><rect x="17.4" y="7.5" width="2" height="2" fill="currentColor" stroke="none"/><rect x="17.4" y="11" width="2" height="2" fill="currentColor" stroke="none"/><rect x="17.4" y="14.5" width="2" height="2" fill="currentColor" stroke="none"/><rect x="17.4" y="18" width="2" height="2" fill="currentColor" stroke="none"/><rect x="14.4" y="18" width="2" height="2" fill="currentColor" stroke="none"/>"#,
             ),
             Self::FlipVertical => (
-                "round",
-                r#"<path d="M3.5 12h17"/><path d="M6.5 9.5V6a1 1 0 0 1 1-1h9a1 1 0 0 1 1 1v3.5Z"/><path d="M6.5 14.5v2M6.5 18.5v.5h1.5M11 19h2M16 19h1.5v-.5M17.5 14.5v2"/>"#,
+                "miter",
+                r#"<path d="M5 9.2V5h14v4.2M3 12h18" stroke-width="2.1" stroke-linecap="butt"/><rect x="4" y="14.4" width="2" height="2" fill="currentColor" stroke="none"/><rect x="4" y="17.4" width="2" height="2" fill="currentColor" stroke="none"/><rect x="7.5" y="17.4" width="2" height="2" fill="currentColor" stroke="none"/><rect x="11" y="17.4" width="2" height="2" fill="currentColor" stroke="none"/><rect x="14.5" y="17.4" width="2" height="2" fill="currentColor" stroke="none"/><rect x="18" y="17.4" width="2" height="2" fill="currentColor" stroke="none"/><rect x="18" y="14.4" width="2" height="2" fill="currentColor" stroke="none"/>"#,
             ),
             Self::RotateCw => (
                 "round",
@@ -618,19 +632,19 @@ impl IconId {
             ),
             Self::CinemaDim => (
                 "round",
-                r#"<rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M3.5 10h17"/><path d="M7.5 5l2.5 5M12.5 5l2.5 5M17 5l2 4"/>"#,
+                r#"<path d="M3.5 9.8h17v8.2a1.2 1.2 0 0 1-1.2 1.2H4.7a1.2 1.2 0 0 1-1.2-1.2V9.8Z" stroke-width="2.1"/><path d="M3.5 9.8V6.2c0-.6.5-1 1-1h2.4l2 4.6H3.5ZM8.6 5.2h2.7l2 4.6h-2.7l-2-4.6ZM13 5.2h2.7l2 4.6H15l-2-4.6ZM17.4 5.2h2.1c.6 0 1 .4 1 1v3.6h-1.1l-2-4.6Z" fill="currentColor" stroke="none"/>"#,
             ),
             Self::RepeatOne => (
-                "round",
-                r#"<path d="M5 11.5v-1a2 2 0 0 1 2-2h11.5"/><path d="M15.5 5.5L18.5 8.5L15.5 11.5"/><path d="M19 12.5v1a2 2 0 0 1-2 2H5.5"/><path d="M8.5 18.5L5.5 15.5L8.5 12.5"/>"#,
+                "miter",
+                r#"<path d="M5.5 11.2V7.2h10.5M18.5 12.8v4H8" stroke-width="2.2" stroke-linecap="butt"/><polygon points="15.4,4 20.1,7.2 15.4,10.4" fill="currentColor" stroke="none"/><polygon points="8.6,13.6 3.9,16.8 8.6,20" fill="currentColor" stroke="none"/>"#,
             ),
             Self::FocusScreen => (
-                "round",
-                r#"<path d="M9.5 17.5H5a2 2 0 0 1-2-2V6.5a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2v4"/><path d="M6.5 8.5h4.5M6.5 11.5h3M13.5 8.5h3"/><path d="M11.2 16.5s2.1-3.2 5.3-3.2 5.3 3.2 5.3 3.2-2.1 3.2-5.3 3.2-5.3-3.2-5.3-3.2Z"/><circle cx="16.5" cy="16.5" r="1.4" fill="currentColor" stroke="none"/>"#,
+                "miter",
+                r#"<path d="M9.6 18.5H3.5V5h15.5v4.6" stroke-width="2.1" stroke-linecap="butt"/><rect x="5.9" y="8" width="6.2" height="3.8" fill="currentColor" stroke="none"/><circle cx="7.4" cy="14.9" r="1.4" fill="currentColor" stroke="none"/><path d="M10.1 15.8c1.4-2.5 3.6-3.8 6.3-3.8s4.9 1.3 6.3 3.8c-1.4 2.5-3.6 3.8-6.3 3.8s-4.9-1.3-6.3-3.8ZM16.4 13.3a2.5 2.5 0 1 0 0 5 2.5 2.5 0 1 0 0-5Z" fill="currentColor" fill-rule="evenodd" stroke="none"/><circle cx="16.4" cy="15.8" r="1.25" fill="currentColor" stroke="none"/>"#,
             ),
             Self::CodeBrackets => (
-                "round",
-                r#"<path d="M8.5 7.5L4 12l4.5 4.5M15.5 7.5L20 12l-4.5 4.5M13.5 6.5l-3 11"/>"#,
+                "miter",
+                r#"<path d="M9.6 6.8L4.4 12l5.2 5.2M14.4 6.8l5.2 5.2-5.2 5.2" stroke-width="2.3" stroke-linecap="butt"/>"#,
             ),
 
             Self::Shield => (
@@ -691,7 +705,7 @@ impl IconId {
             ),
             Self::Keyboard => (
                 "round",
-                r#"<rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6 9.5h1M9.5 9.5h1M13 9.5h1M16.5 9.5h1M6 12.5h1M9.5 12.5h1M13 12.5h1M16.5 12.5h1M7.5 15.5h9"/>"#,
+                r#"<rect x="2.5" y="5.5" width="19" height="13" rx="2" stroke-width="2"/><rect x="5.2" y="8.2" width="1.9" height="2" fill="currentColor" stroke="none"/><rect x="8.1" y="8.2" width="1.9" height="2" fill="currentColor" stroke="none"/><rect x="11.05" y="8.2" width="1.9" height="2" fill="currentColor" stroke="none"/><rect x="14" y="8.2" width="1.9" height="2" fill="currentColor" stroke="none"/><rect x="16.9" y="8.2" width="1.9" height="2" fill="currentColor" stroke="none"/><rect x="5.2" y="11.2" width="1.9" height="2" fill="currentColor" stroke="none"/><rect x="8.1" y="11.2" width="1.9" height="2" fill="currentColor" stroke="none"/><rect x="11.05" y="11.2" width="1.9" height="2" fill="currentColor" stroke="none"/><rect x="14" y="11.2" width="1.9" height="2" fill="currentColor" stroke="none"/><rect x="16.9" y="11.2" width="1.9" height="2" fill="currentColor" stroke="none"/><rect x="7.4" y="14.3" width="9.2" height="1.9" fill="currentColor" stroke="none"/>"#,
             ),
             Self::Palette => (
                 "round",
@@ -898,6 +912,29 @@ pub fn ui_icon_monochrome_state(
     inactive_token: &'static str,
     size_px: f32,
 ) -> Svg {
+    ui_icon_monochrome_state_scaled(
+        id,
+        active_fn,
+        palette_fn,
+        active_token,
+        inactive_token,
+        move || size_px,
+    )
+}
+
+/// Renders a reactive monochrome pure-vector SVG icon that switches between `active_token`
+/// and `inactive_token` and scales dynamically with `size_fn`.
+pub fn ui_icon_monochrome_state_scaled(
+    id: IconId,
+    active_fn: impl Fn() -> bool + 'static,
+    palette_fn: impl Fn() -> ThemePalette + 'static,
+    active_token: &'static str,
+    inactive_token: &'static str,
+    size_fn: impl Fn() -> f32 + 'static,
+) -> Svg {
+    let size_rc = std::rc::Rc::new(size_fn);
+    let size_w = std::rc::Rc::clone(&size_rc);
+    let size_h = size_rc;
     svg(move || {
         let pal = palette_fn();
         let hex = if active_fn() {
@@ -907,7 +944,8 @@ pub fn ui_icon_monochrome_state(
         };
         ImageSrc::from(cached_svg_uri(id, hex))
     })
-    .size(px(size_px))
+    .w(move || Length::from(px(size_w())))
+    .h(move || Length::from(px(size_h())))
 }
 
 #[cfg(test)]

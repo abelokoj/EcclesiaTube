@@ -99,8 +99,8 @@ pub(crate) fn title_bar(store: AppStore) -> impl IntoElement {
                             let style = store.settings.with(|s| s.appearance.app_icon);
                             ImageSrc::from(SharedString::from(preview_data_uri(style)))
                         })
-                        .w(px(24.0))
-                        .h(px(24.0))
+                        .w(px(26.0))
+                        .h(px(26.0))
                         .rounded_sm()
                         .object_fit(ResizeMode::Contain)
                     },
@@ -498,6 +498,7 @@ fn render_tab_item(store: AppStore, tab_sig: ReadSignal<WorkspaceTab>) -> impl I
                         let id = tab_sig.with_untracked(|t| t.id.clone());
                         store.toggle_mute_tab(&id);
                     })
+                    .flex_shrink_0()
                     .w(px(20.0))
                     .h(px(20.0))
                     .items_center()
@@ -515,28 +516,61 @@ fn render_tab_item(store: AppStore, tab_sig: ReadSignal<WorkspaceTab>) -> impl I
                     }))
             },
         ))
-        // Close tab button (hidden for pinned tabs or single remaining tab)
+        // Always-visible close tab icon button on every non-pinned opened tab
         .child(when(
-            move || !tab_sig.with(|t| t.pinned) && store.tabs.with(|ts| ts.len() > 1),
+            move || !tab_sig.with(|t| t.pinned),
             move || {
                 button()
                     .accessibility_label(move || Some(store.tr("tabs.close_tab")))
+                    .tooltip(
+                        tooltip()
+                            .placement(Placement::Bottom)
+                            .offset(Points(6.0))
+                            .delay(180.0)
+                            .px_2()
+                            .py_1()
+                            .rounded(move || theme().radius)
+                            .border_1()
+                            .border_color(move || theme().border)
+                            .bg(move || theme().popover)
+                            .shadow_md()
+                            .child(
+                                text(move || {
+                                    SharedString::from(format!(
+                                        "{} (Ctrl+W)",
+                                        store.tr("tabs.close_tab")
+                                    ))
+                                })
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(move || theme().popover_foreground),
+                            ),
+                    )
                     .on_press(move || {
                         let id = tab_sig.with_untracked(|t| t.id.clone());
                         store.close_tab(&id);
                     })
+                    .flex_shrink_0()
                     .w(px(20.0))
                     .h(px(20.0))
                     .items_center()
                     .justify_center()
-                    .rounded_sm()
+                    .rounded_full()
+                    .transition_colors()
+                    .duration(MOTION_INSTANT_MS)
                     .hover(|s| s.bg(move || theme().muted))
-                    .child(icon_svg(
-                        IconId::CloseSmall,
-                        palette_fn,
-                        "muted-foreground",
-                        13.0,
-                    ))
+                    .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
+                    .child(dynamic(move || {
+                        let style = store.settings.with(|st| st.appearance.tab_bar_style);
+                        let token = if is_active() && matches!(style, TabBarStyle::IndigoTrack) {
+                            "primary-foreground"
+                        } else if is_active() {
+                            "foreground"
+                        } else {
+                            "muted-foreground"
+                        };
+                        icon_svg(IconId::CloseSmall, palette_fn, token, 13.0)
+                    }))
             },
         ))
 }
@@ -926,6 +960,7 @@ pub(crate) fn title_bar_popovers(store: AppStore) -> impl IntoElement {
                                                 let id = tab_sig.with_untracked(|t| t.id.clone());
                                                 store.toggle_pin_tab(&id);
                                             })
+                                            .flex_shrink_0()
                                             .px_1()
                                             .rounded_sm()
                                             .hover(|s| s.bg(move || theme().muted))
@@ -941,12 +976,40 @@ pub(crate) fn title_bar_popovers(store: AppStore) -> impl IntoElement {
                                                 .text_color(move || theme().muted_foreground),
                                             ),
                                     )
+                                    .child(when(
+                                        move || !tab_sig.with(|t| t.pinned),
+                                        move || {
+                                            button()
+                                                .accessibility_label(move || {
+                                                    Some(store.tr("tabs.close_tab"))
+                                                })
+                                                .on_press(move || {
+                                                    let id =
+                                                        tab_sig.with_untracked(|t| t.id.clone());
+                                                    store.close_tab(&id);
+                                                })
+                                                .flex_shrink_0()
+                                                .w(px(22.0))
+                                                .h(px(22.0))
+                                                .items_center()
+                                                .justify_center()
+                                                .rounded_full()
+                                                .hover(|s| s.bg(move || theme().muted))
+                                                .child(icon_svg(
+                                                    IconId::CloseSmall,
+                                                    palette_fn,
+                                                    "muted-foreground",
+                                                    13.0,
+                                                ))
+                                        },
+                                    ))
                             },
                         ))
                         .child(ui_separator())
                         .child(
                             view()
                                 .flex_row()
+                                .flex_wrap()
                                 .items_center()
                                 .gap_2()
                                 .child(ui_button(
@@ -965,6 +1028,21 @@ pub(crate) fn title_bar_popovers(store: AppStore) -> impl IntoElement {
                                     move || {
                                         store.reopen_closed_tab();
                                         store.tab_list_open.set(false);
+                                    },
+                                ))
+                                .child(when(
+                                    move || store.tabs.with(|ts| ts.len() > 1),
+                                    move || {
+                                        ui_button(
+                                            "Close Others",
+                                            ButtonVariant::Outline,
+                                            ControlSize::Sm,
+                                            move || {
+                                                let cur = store.active_tab_id.get_untracked();
+                                                store.close_other_tabs(&cur);
+                                                store.tab_list_open.set(false);
+                                            },
+                                        )
                                     },
                                 ))
                                 .child(ui_button(

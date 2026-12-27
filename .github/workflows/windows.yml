@@ -1,4 +1,6 @@
-# Windows build, formatting, locale/forensic audits, clippy, tests, and Dual-Scope MSI + Inno Setup installers.
+# Windows multi-architecture build (x64 AMD64/Intel64, arm64 Snapdragon/ARM, x86 32-bit),
+# formatting, locale/forensic audits, clippy, tests, and Dual-Scope MSI 5.0 + Inno Setup 6 installers
+# targeting Windows 10 1703+ (including 1809 LTSC 2019), Windows Server 2019-2025, and Windows 11.
 name: windows
 
 on:
@@ -34,32 +36,63 @@ jobs:
       test: true
       clippy: true
 
+  arm64:
+    uses: ./.github/workflows/build.yml
+    with:
+      name: windows-arm64
+      runner: windows-11-arm
+      target: aarch64-pc-windows-msvc
+      test: true
+
+  x86:
+    uses: ./.github/workflows/build.yml
+    with:
+      name: windows-x86
+      runner: windows-latest
+      target: i686-pc-windows-msvc
+      test: true
+
   installers:
-    name: release installers (windows-x64)
+    name: release installers (windows-${{ matrix.arch }})
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            target: x86_64-pc-windows-msvc
+            runner: windows-latest
+          - arch: arm64
+            target: aarch64-pc-windows-msvc
+            runner: windows-11-arm
+          - arch: x86
+            target: i686-pc-windows-msvc
+            runner: windows-latest
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v5
 
-      - name: Install Rust toolchain (rust-toolchain.toml)
-        run: rustup toolchain install
+      - name: Install Rust toolchain and ${{ matrix.target }} target
+        run: |
+          rustup toolchain install
+          rustup target add ${{ matrix.target }}
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: windows-x64-release
+          key: windows-${{ matrix.arch }}-release
 
-      - name: Build release binaries
-        run: cargo build --release --locked --bin ecclesiatube --bin ecclesiatube-cli
+      - name: Build release binaries (${{ matrix.target }})
+        run: cargo build --release --locked --target ${{ matrix.target }} --bin ecclesiatube --bin ecclesiatube-cli
 
-      - name: Validate MSI 5.0 schema, dialogs, budget, and payload SHA-256
+      - name: Validate MSI 5.0 schema, dialogs, budget, and payload SHA-256 (${{ matrix.arch }})
         shell: powershell
-        run: .\platforms\windows\test-msi.ps1 -Exe target\release\ecclesiatube.exe -CliExe target\release\ecclesiatube-cli.exe
+        run: .\platforms\windows\test-msi.ps1 -Arch ${{ matrix.arch }} -Exe target\${{ matrix.target }}\release\ecclesiatube.exe -CliExe target\${{ matrix.target }}\release\ecclesiatube-cli.exe
 
-      - name: Build Dual-Scope MSI 5.0 installer
+      - name: Build Dual-Scope MSI 5.0 installer (${{ matrix.arch }})
         shell: powershell
-        run: .\platforms\windows\build-msi.ps1 -Release ${{ github.run_number }} -Exe target\release\ecclesiatube.exe -CliExe target\release\ecclesiatube-cli.exe -OutDir dist
+        run: .\platforms\windows\build-msi.ps1 -Arch ${{ matrix.arch }} -Release ${{ github.run_number }} -Exe target\${{ matrix.target }}\release\ecclesiatube.exe -CliExe target\${{ matrix.target }}\release\ecclesiatube-cli.exe -OutDir dist
 
-      - name: Build Inno Setup 6 EXE installer
+      - name: Build Inno Setup 6 EXE installer (${{ matrix.arch }})
         shell: powershell
         run: |
           $iscc = Get-Command iscc.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
@@ -72,17 +105,41 @@ jobs:
             }
           }
           if (-not $iscc) {
-            choco install innosetup -y --no-progress
-            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+            if (Get-Command choco -ErrorAction SilentlyContinue) {
+              choco install innosetup -y --no-progress
+            } elseif (Get-Command winget -ErrorAction SilentlyContinue) {
+              winget install JRSoftware.InnoSetup --silent --accept-source-agreements --accept-package-agreements
+            }
+            foreach ($cand in @(
+              "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+              "${env:ProgramFiles}\Inno Setup 6\ISCC.exe"
+            )) {
+              if (Test-Path $cand) { $iscc = $cand; break }
+            }
           }
+          if (-not $iscc) { throw 'Inno Setup 6 (ISCC.exe) not found after install attempt' }
+          $crtDir = Get-ChildItem -Directory -ErrorAction SilentlyContinue -Path @(
+            "${env:ProgramFiles}\Microsoft Visual Studio\*\*\VC\Redist\MSVC\*\${{ matrix.arch }}\Microsoft.VC14*.CRT",
+            "${env:ProgramFiles(x86)}\Microsoft Visual Studio\*\*\VC\Redist\MSVC\*\${{ matrix.arch }}\Microsoft.VC14*.CRT"
+          ) | Sort-Object FullName | Select-Object -Last 1 -ExpandProperty FullName
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "(\d+\.\d+\.\d+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
           $releaseDate = Get-Date -Format 'yyyy-MM-dd'
           $shortDate = Get-Date -Format 'yy-MM-dd'
-          $outputBase = "EcclesiaTube-v$shortDate.${{ github.run_number }}-v$version-win-x64"
-          & $iscc "/DAppVersion=$version" "/DReleaseDate=$releaseDate" "/DOutputBase=$outputBase" "/DBinDir=..\..\target\release" "/DOutDir=..\..\dist" "platforms\windows\ecclesiatube.iss"
+          $outputBase = "EcclesiaTube-v$shortDate.${{ github.run_number }}-v$version-win-${{ matrix.arch }}"
+          $isccArgs = @(
+            "/DArch=${{ matrix.arch }}",
+            "/DAppVersion=$version",
+            "/DReleaseDate=$releaseDate",
+            "/DOutputBase=$outputBase",
+            "/DBinDir=..\..\target\${{ matrix.target }}\release",
+            "/DOutDir=..\..\dist"
+          )
+          if ($crtDir) { $isccArgs += "/DCrtDir=$crtDir" }
+          $isccArgs += "platforms\windows\ecclesiatube.iss"
+          & $iscc @isccArgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Generate SHA-256 checksums
+      - name: Generate SHA-256 checksums (${{ matrix.arch }})
         shell: powershell
         run: |
           $files = Get-ChildItem dist -File | Where-Object { $_.Extension -in @('.msi', '.exe') } | Sort-Object Name
@@ -93,30 +150,21 @@ jobs:
           $lines | Set-Content -Path dist\SHA256SUMS.txt -Encoding ascii
           Get-Content dist\SHA256SUMS.txt
 
-      - name: Upload Windows installers artifact
+      - name: Upload Windows ${{ matrix.arch }} installers artifact
         uses: actions/upload-artifact@v4
         with:
-          name: EcclesiaTube-windows-x64-installers
+          name: EcclesiaTube-windows-${{ matrix.arch }}-installers
           path: |
             dist/*.msi
             dist/*.exe
             dist/SHA256SUMS.txt
           retention-days: 14
 
-      - name: Upload portable Windows binaries artifact
+      - name: Upload portable Windows ${{ matrix.arch }} binaries artifact
         uses: actions/upload-artifact@v4
         with:
-          name: EcclesiaTube-windows-x64-binaries
+          name: EcclesiaTube-windows-${{ matrix.arch }}-binaries
           path: |
-            target/release/ecclesiatube.exe
-            target/release/ecclesiatube-cli.exe
+            target/${{ matrix.target }}/release/ecclesiatube.exe
+            target/${{ matrix.target }}/release/ecclesiatube-cli.exe
           retention-days: 14
-
-  arm64:
-    if: github.event_name == 'workflow_dispatch'
-    uses: ./.github/workflows/build.yml
-    with:
-      name: windows-arm64
-      runner: windows-11-arm
-      target: aarch64-pc-windows-msvc
-      test: true

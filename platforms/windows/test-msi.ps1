@@ -14,6 +14,8 @@ powershell -ExecutionPolicy Bypass -File platforms/windows/test-msi.ps1
 #>
 [CmdletBinding()]
 param(
+    [ValidateSet('x64', 'arm64', 'x86')]
+    [string] $Arch = 'x64',
     [string] $Exe = 'target/release/ecclesiatube.exe',
     [string] $CliExe = 'target/release/ecclesiatube-cli.exe',
     [string] $OutDir = (Join-Path ([IO.Path]::GetTempPath()) "ecclesiatube-msi-test-$PID"),
@@ -23,6 +25,16 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+
+$is64Bit = ($Arch -ne 'x86')
+$expectedTemplate = switch ($Arch) {
+    'x64'   { 'x64;1033' }
+    'arm64' { 'Arm64;1033' }
+    'x86'   { 'Intel;1033' }
+}
+$expectedProgFiles = if ($is64Bit) { 'ProgramFiles64Folder' } else { 'ProgramFilesFolder' }
+$expectedSysDir    = if ($is64Bit) { 'System64Folder' } else { 'SystemFolder' }
+$expectedFileCount = if ($is64Bit) { 12 } else { 11 }
 
 $root = Resolve-Path (Join-Path $PSScriptRoot '../..')
 $buildScript = Join-Path $PSScriptRoot 'build-msi.ps1'
@@ -48,10 +60,10 @@ function Assert-True([bool] $condition, [string] $message) {
 
 New-Item -ItemType Directory -Force $OutDir | Out-Null
 try {
-    $buildArgs = @{ Release = 0; Exe = $Exe; CliExe = $CliExe; OutDir = $OutDir }
+    $buildArgs = @{ Release = 0; Arch = $Arch; Exe = $Exe; CliExe = $CliExe; OutDir = $OutDir }
     if ($CrtDir) { $buildArgs.CrtDir = $CrtDir }
 
-    Write-Host "Building test MSI in $OutDir ..."
+    Write-Host "Building test MSI ($Arch) in $OutDir ..."
     $built = & $buildScript @buildArgs
     $msiPath = ($built | Select-Object -Last 1).FullName
     if (-not $msiPath -or -not (Test-Path $msiPath)) { throw 'build-msi.ps1 did not produce an MSI file' }
@@ -60,7 +72,7 @@ try {
     Write-Host "Built: $($msiItem.Name) ($sizeMb MB)"
 
     # 1. Release naming & <= 30 MB budget
-    Assert-True ($msiItem.Name -match '^EcclesiaTube-v\d{2}-\d{2}-\d{2}\.0-v\d+\.\d+\.\d+-win-x64\.msi$') "MSI filename invalid: $($msiItem.Name)"
+    Assert-True ($msiItem.Name -match "^EcclesiaTube-v\d{2}-\d{2}-\d{2}\.0-v\d+\.\d+\.\d+-win-$Arch\.msi$") "MSI filename invalid: $($msiItem.Name)"
     Assert-True ($msiItem.Length -le (30 * 1MB)) "MSI size $sizeMb MB exceeds 30 MB budget"
 
     # 2. Open MSI read-only and validate schema, streams, dialogs, and cross-references
@@ -93,7 +105,7 @@ try {
         [void] [Runtime.InteropServices.Marshal]::ReleaseComObject($summary)
         Assert-True ($pageCount -eq 500) "Expected MSI 5.0 Page Count 500, got $pageCount"
         Assert-True ($wordCount -eq 2) "Expected Word Count Summary 2, got $wordCount"
-        Assert-True ($template -eq 'x64;1033') "Expected Template 'x64;1033', got '$template'"
+        Assert-True ($template -eq $expectedTemplate) "Expected Template '$expectedTemplate', got '$template'"
 
         # Property checks
         $props = @{}
@@ -126,7 +138,7 @@ try {
                 if ($hops -gt 32) { Assert-True $false "Directory cycle at '$d'"; break }
             }
         }
-        foreach ($reqDir in @('INSTALLDIR', 'BinDir', 'AppIconsDir', 'ProgramMenuAppDir', 'ProgramFiles64Folder', 'System64Folder')) {
+        foreach ($reqDir in @('INSTALLDIR', 'BinDir', 'AppIconsDir', 'ProgramMenuAppDir', $expectedProgFiles, $expectedSysDir)) {
             Assert-True ($dirs.ContainsKey($reqDir)) "Directory '$reqDir' missing"
         }
 
@@ -149,7 +161,7 @@ try {
         $appSc = $shortcuts | Where-Object { $_.Shortcut -eq 'StartMenuApp' } | Select-Object -First 1
         $uninsSc = $shortcuts | Where-Object { $_.Shortcut -eq 'StartMenuUninstall' } | Select-Object -First 1
         Assert-True ($null -ne $appSc -and $appSc.Target -eq '[#ecclesiatube.exe]') 'StartMenuApp shortcut missing or wrong target'
-        Assert-True ($null -ne $uninsSc -and $uninsSc.Target -eq '[System64Folder]msiexec.exe' -and $uninsSc.Arguments -eq '/x [ProductCode]') 'StartMenuUninstall shortcut missing or wrong target/args'
+        Assert-True ($null -ne $uninsSc -and $uninsSc.Target -eq "[$expectedSysDir]msiexec.exe" -and $uninsSc.Arguments -eq '/x [ProductCode]') 'StartMenuUninstall shortcut missing or wrong target/args'
         $shortcutProps = Read-Table 'MsiShortcutProperty' @('MsiShortcutProperty', 'Shortcut_', 'PropertyKey', 'PropVariantValue')
         $aumidProp = $shortcutProps | Where-Object { $_.Shortcut_ -eq 'StartMenuApp' -and $_.PropertyKey -eq 'System.AppUserModel.ID' } | Select-Object -First 1
         Assert-True ($null -ne $aumidProp -and $aumidProp.PropVariantValue -eq 'com.ecclesiasoft.ecclesiatube') 'Missing StartMenuApp System.AppUserModel.ID property'
@@ -157,7 +169,7 @@ try {
         # Files & Components
         $filesTbl = @{}
         foreach ($r in (Read-Table 'File' @('File', 'Component_', 'FileName', 'FileSize'))) { $filesTbl[$r.File] = $r }
-        Assert-True ($filesTbl.Count -eq 12) "Expected 12 packaged files (exe, cli, 3 CRT, 7 ico), got $($filesTbl.Count)"
+        Assert-True ($filesTbl.Count -eq $expectedFileCount) "Expected $expectedFileCount packaged files for $Arch, got $($filesTbl.Count)"
         $components = @{}
         foreach ($c in (Read-Table 'Component' @('Component', 'Directory_', 'Attributes', 'Condition', 'KeyPath'))) {
             $components[$c.Component] = $c
@@ -279,8 +291,8 @@ try {
     $cliFull = if ([IO.Path]::IsPathRooted($CliExe)) { (Resolve-Path $CliExe).Path } else { (Resolve-Path (Join-Path $root $CliExe)).Path }
     if (-not $CrtDir) {
         $CrtDir = Get-ChildItem -Directory -ErrorAction SilentlyContinue -Path @(
-            "${env:ProgramFiles}\Microsoft Visual Studio\*\*\VC\Redist\MSVC\*\x64\Microsoft.VC14*.CRT",
-            "${env:ProgramFiles(x86)}\Microsoft Visual Studio\*\*\VC\Redist\MSVC\*\x64\Microsoft.VC14*.CRT"
+            "${env:ProgramFiles}\Microsoft Visual Studio\*\*\VC\Redist\MSVC\*\$Arch\Microsoft.VC14*.CRT",
+            "${env:ProgramFiles(x86)}\Microsoft Visual Studio\*\*\VC\Redist\MSVC\*\$Arch\Microsoft.VC14*.CRT"
         ) | Sort-Object FullName | Select-Object -Last 1 -ExpandProperty FullName
     }
     $winDir = Join-Path $root 'platforms/windows'
@@ -290,7 +302,6 @@ try {
         'ecclesiatube-cli.exe'               = $cliFull
         'msvcp140.dll'                       = (Join-Path $CrtDir 'msvcp140.dll')
         'vcruntime140.dll'                   = (Join-Path $CrtDir 'vcruntime140.dll')
-        'vcruntime140_1.dll'                 = (Join-Path $CrtDir 'vcruntime140_1.dll')
         'ecclesiatube.ico'                   = (Join-Path $winDir 'ecclesiatube.ico')
         'app-icon-01-aluminum-sapphire.ico'  = (Join-Path $appIconsDir 'app-icon-01-aluminum-sapphire.ico')
         'app-icon-02-satin-gold-onyx.ico'    = (Join-Path $appIconsDir 'app-icon-02-satin-gold-onyx.ico')
@@ -298,6 +309,9 @@ try {
         'app-icon-04-titanium-jade.ico'      = (Join-Path $appIconsDir 'app-icon-04-titanium-jade.ico')
         'app-icon-05-aluminum-amethyst.ico'  = (Join-Path $appIconsDir 'app-icon-05-aluminum-amethyst.ico')
         'app-icon-06-studio-cinema.ico'      = (Join-Path $appIconsDir 'app-icon-06-studio-cinema.ico')
+    }
+    if ($is64Bit) {
+        $expectedSources['vcruntime140_1.dll'] = (Join-Path $CrtDir 'vcruntime140_1.dll')
     }
     $extractedFiles = Get-ChildItem -Path $extractDir -Recurse -File
     foreach ($name in $expectedSources.Keys) {
@@ -316,7 +330,7 @@ try {
         exit 1
     }
 
-    Write-Host "`nALL CHECKS PASSED: $($msiItem.Name) ($sizeMb MB <= 30 MB), all 13 dialogs & dual-scope tables valid, msiexec /a exit 0 with all 12 payload files byte-identical." -ForegroundColor Green
+    Write-Host "`nALL CHECKS PASSED: $($msiItem.Name) ($sizeMb MB <= 30 MB), all 13 dialogs & dual-scope tables valid, msiexec /a exit 0 with all $expectedFileCount payload files byte-identical." -ForegroundColor Green
 }
 finally {
     if (-not $KeepTemp) {

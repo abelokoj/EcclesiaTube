@@ -1266,10 +1266,10 @@ pub enum ShortsBehavior {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ControlBarPlacement {
-    /// Render a slim icon-only control bar directly beneath the video player (default).
-    #[default]
+    /// Render a slim icon-only control bar directly beneath the video player.
     BelowPlayer,
-    /// Embed quick-action enhancement icons directly inside the bottom video player HUD.
+    /// Embed quick-action enhancement icons directly inside the center of the bottom video player HUD (default).
+    #[default]
     InsidePlayer,
 }
 
@@ -1359,9 +1359,9 @@ impl Default for EnhancementBarControls {
             volume_booster: true,
             focus_mode: true,
             cinema_mode: true,
-            theater_mode: false,
-            popout_pip: true,
-            speed_decrease: true,
+            theater_mode: true,
+            popout_pip: false,
+            speed_decrease: false,
             speed_indicator: true,
             speed_increase: true,
             video_filters: true,
@@ -1374,7 +1374,7 @@ impl Default for EnhancementBarControls {
             ab_loop: false,
             sponsorblock: false,
             external_player: false,
-            settings: true,
+            settings: false,
         }
     }
 }
@@ -1413,6 +1413,8 @@ pub struct PlayerEnhancementSettings {
     pub control_bar_placement: ControlBarPlacement,
     /// Center the control bar below the player when expanded in theater or fullscreen mode.
     pub center_control_bar_expanded: bool,
+    /// Auto-hide the Watch player HUD bar until hovered, like the Windows taskbar.
+    pub hud_auto_hide: bool,
     /// Per-icon visibility toggles for the enhancement controls bar.
     pub visible_controls: EnhancementBarControls,
     /// Real-time video color and shader filter settings.
@@ -1449,8 +1451,9 @@ impl Default for PlayerEnhancementSettings {
             screenshot_format: ScreenshotFormat::Png,
             screenshot_copy_to_clipboard: true,
             show_enhancement_bar: true,
-            control_bar_placement: ControlBarPlacement::BelowPlayer,
+            control_bar_placement: ControlBarPlacement::InsidePlayer,
             center_control_bar_expanded: true,
+            hud_auto_hide: false,
             visible_controls: EnhancementBarControls::default(),
             filters: VideoFilterSettings::default(),
             transform: VideoTransformSettings::default(),
@@ -2168,7 +2171,7 @@ pub struct AppearanceSettings {
     pub caption_color_policy: CaptionColorPolicy,
     /// Reactive UI icon color mode (`Monochrome` default, `LuminousColors` opt-in).
     pub icon_color_mode: IconColorMode,
-    /// Toolbar and rail SVG icon size in logical pixels (`14..=36`, default `24`).
+    /// Toolbar and rail SVG icon size in logical pixels (`14..=36`, default `25`).
     pub icon_size_px: u16,
     /// Overall UI scale percentage (`50..=300`, default `100`).
     pub ui_scale_percent: u16,
@@ -2234,7 +2237,7 @@ impl Default for AppearanceSettings {
             caption_box_style: CaptionBoxStyle::NoBoxes,
             caption_color_policy: CaptionColorPolicy::CloseHoverOnly,
             icon_color_mode: IconColorMode::Monochrome,
-            icon_size_px: 24,
+            icon_size_px: 25,
             ui_scale_percent: 100,
             density: LayoutDensity::Comfortable,
             locale: "en".to_owned(),
@@ -3176,12 +3179,13 @@ mod tests {
         assert!(!UiLayoutStyle::ClassicDesktop.description().is_empty());
         assert_eq!(
             defaults.player.enhancements.control_bar_placement,
-            ControlBarPlacement::BelowPlayer
+            ControlBarPlacement::InsidePlayer
         );
         assert!(defaults.player.enhancements.center_control_bar_expanded);
+        assert!(!defaults.player.enhancements.hud_auto_hide);
         assert!(defaults.player.enhancements.visible_controls.loop_video);
         assert!(defaults.player.enhancements.visible_controls.screenshot);
-        assert!(defaults.player.enhancements.visible_controls.settings);
+        assert!(!defaults.player.enhancements.visible_controls.settings);
 
         let default_toml = defaults
             .to_toml_omit_defaults()
@@ -3195,13 +3199,15 @@ mod tests {
             },
             player: PlayerSettings {
                 enhancements: PlayerEnhancementSettings {
-                    control_bar_placement: ControlBarPlacement::InsidePlayer,
+                    control_bar_placement: ControlBarPlacement::BelowPlayer,
                     center_control_bar_expanded: false,
+                    hud_auto_hide: true,
                     visible_controls: EnhancementBarControls {
                         stop_playback: true,
                         flip_horizontal: true,
                         shortcuts: true,
                         cinema_mode: false,
+                        settings: true,
                         ..EnhancementBarControls::default()
                     },
                     ..PlayerEnhancementSettings::default()
@@ -3213,12 +3219,14 @@ mod tests {
 
         let toml_text = custom.to_toml_omit_defaults().expect("serialize custom");
         assert!(toml_text.contains("ui_layout_style = \"classic-desktop\""));
-        assert!(toml_text.contains("control_bar_placement = \"inside-player\""));
+        assert!(toml_text.contains("control_bar_placement = \"below-player\""));
         assert!(toml_text.contains("center_control_bar_expanded = false"));
+        assert!(toml_text.contains("hud_auto_hide = true"));
         assert!(toml_text.contains("stop_playback = true"));
         assert!(toml_text.contains("flip_horizontal = true"));
         assert!(toml_text.contains("shortcuts = true"));
         assert!(toml_text.contains("cinema_mode = false"));
+        assert!(toml_text.contains("settings = true"));
         assert!(
             !toml_text.contains("loop_video"),
             "unchanged visible_controls defaults must be omitted: {toml_text}"

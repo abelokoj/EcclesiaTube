@@ -26,7 +26,7 @@ use ecclesia_tube_enrich::{
 use ecclesia_tube_extract::LiveChatMode;
 use ecclesia_tube_player::preset_display_name;
 use ecclesia_tube_player_win::{SurfaceMetrics, VIDEO_SURFACE_COMPONENT_NAME};
-use nsh_base::{button, theme};
+use nsh_base::{button, theme, tooltip};
 use nsh_core::element::ImageSrc;
 use nsh_core::prelude::*;
 use nsh_core::{AccessibilityActionDef, JsonValue};
@@ -34,13 +34,15 @@ use nsh_core::{AccessibilityActionDef, JsonValue};
 use crate::state::{AppStore, CommentsSort, EnhancementPopover, SettingsCategory, WatchDrawerTab};
 use crate::ui::components::{
     BadgeTone, ButtonVariant, ControlSize, PillState, format_compact_count, format_display_title,
-    format_duration, ui_badge, ui_borderless_icon_tooltip_button, ui_button, ui_empty_state,
-    ui_hud_chip, ui_icon_tooltip_button, ui_input, ui_pill_toggle, ui_progress_bar,
+    format_duration, ui_badge, ui_borderless_icon_tooltip_button,
+    ui_borderless_icon_tooltip_button_scaled, ui_button, ui_empty_state, ui_hud_chip,
+    ui_icon_tooltip_button, ui_input, ui_pill_hud_icon_button, ui_pill_toggle, ui_progress_bar,
     ui_scaled_hud_icon_button, ui_separator, ui_slider, ui_soft_pill_button, ui_solid_pill_button,
     ui_surface, ui_switch, ui_timestamp_pill,
 };
 use crate::ui::i18n::is_rtl;
 use crate::ui::icons::{IconId, icon_svg, ui_icon};
+use crate::ui::motion::MOTION_INSTANT_MS;
 use crate::ui::theme::{adaptive_color_from_hex, sponsor_token_key};
 
 /// Active tab inside the Cinema Modern `"In this video"` right-drawer card.
@@ -81,6 +83,9 @@ struct WatchUiState {
     watch_viewport_h: Signal<f32>,
     measured_stage_w: Signal<f32>,
     measured_stage_h: Signal<f32>,
+    center_tools_expanded: Signal<bool>,
+    center_overflow_open: Signal<bool>,
+    hud_bottom_hovered: Signal<bool>,
 }
 
 /// Memoized subset of [`ecclesia_tube_core::AppSettings`] affecting Watch metadata and comments,
@@ -155,6 +160,9 @@ pub(crate) fn watch_view(store: AppStore) -> impl IntoElement {
         watch_viewport_h: signal(800.0),
         measured_stage_w: signal(1280.0),
         measured_stage_h: signal(468.0),
+        center_tools_expanded: signal(true),
+        center_overflow_open: signal(false),
+        hud_bottom_hovered: signal(false),
     };
     let meta_prefs = computed(move || {
         store.settings.with(|s| WatchMetaPrefs {
@@ -786,6 +794,25 @@ fn render_player_stage(
             }
             _ => 16.0 / 9.0,
         })
+    });
+    let hud_auto_hide_memo =
+        computed(move || store.settings.with(|s| s.player.enhancements.hud_auto_hide));
+    let hud_revealed = computed(move || {
+        if is_fullscreen_stage {
+            return store.fullscreen_hud_visible.get()
+                || (!hud_auto_hide_memo.get() && !is_playing_memo.get())
+                || ui_state.hud_bottom_hovered.get()
+                || ui_state.player_gear_open.get()
+                || ui_state.center_overflow_open.get()
+                || store.active_enhancement_popover.get() != EnhancementPopover::None;
+        }
+        if !is_modern || !hud_auto_hide_memo.get() {
+            return true;
+        }
+        ui_state.hud_bottom_hovered.get()
+            || ui_state.player_gear_open.get()
+            || ui_state.center_overflow_open.get()
+            || store.active_enhancement_popover.get() != EnhancementPopover::None
     });
 
     let base_stage = if !is_fullscreen_stage {
@@ -1730,10 +1757,21 @@ fn render_player_stage(
                 move || {
                     view()
                         .absolute()
-                        .bottom(px(86.0))
+                        .bottom(px(74.0))
                         .right_4()
+                        .on_mouse_enter(move |_: &MouseEvent| ui_state.hud_bottom_hovered.set(true))
+                        .on_mouse_leave(move |_: &MouseEvent| {
+                            ui_state.hud_bottom_hovered.set(false)
+                        })
                         .child(render_in_player_settings_popover(store, ui_state))
                 },
+            )
+        }))
+        // Center responsive overflow / narrow-stage enhancement tools popover in Cinema Modern
+        .child(is_modern.then(move || {
+            when(
+                move || ui_state.center_overflow_open.get(),
+                move || render_center_overflow_popover(store, ui_state),
             )
         }))
         // In true OS Fullscreen, anchor active HUD popovers cleanly above the bottom HUD bar
@@ -1743,33 +1781,50 @@ fn render_player_stage(
                 move || {
                     view()
                         .absolute()
-                        .bottom(px(96.0))
+                        .bottom(px(86.0))
                         .right_4()
+                        .on_mouse_enter(move |_: &MouseEvent| ui_state.hud_bottom_hovered.set(true))
+                        .on_mouse_leave(move |_: &MouseEvent| {
+                            ui_state.hud_bottom_hovered.set(false)
+                        })
                         .child(render_enhancement_popover(store, ui_state))
                 },
             )
         }))
-        // Bottom contrast-fixed pure-Rust Player HUD bar (auto-hides in fullscreen when playing & idle)
-        .child(when(
-            move || {
-                !is_fullscreen_stage
-                    || store.fullscreen_hud_visible.get()
-                    || !is_playing_memo.get()
-            },
-            move || {
-                if is_modern {
-                    render_cinema_modern_hud(store, is_fullscreen_stage, ui_state).into_element()
-                } else {
-                    render_player_hud(store, is_fullscreen_stage).into_element()
-                }
-            },
-        ))
+        // Bottom contrast-fixed pure-Rust Player HUD bar with Windows-taskbar-style Auto-Hide
+        // hover hot-zone in Cinema Modern (auto-reveals on bottom hover, slides away on leave).
+        .child(if is_modern {
+            view()
+                .absolute()
+                .bottom_0()
+                .left_0()
+                .right_0()
+                .min_h(px(64.0))
+                .justify_end()
+                .on_mouse_enter(move |_: &MouseEvent| ui_state.hud_bottom_hovered.set(true))
+                .on_mouse_leave(move |_: &MouseEvent| ui_state.hud_bottom_hovered.set(false))
+                .child(dynamic(move || {
+                    if hud_revealed.get() {
+                        render_cinema_modern_hud(store, is_fullscreen_stage, ui_state)
+                            .into_element()
+                    } else {
+                        render_autohide_hairline_bar(store).into_element()
+                    }
+                }))
+                .into_element()
+        } else {
+            when(
+                move || hud_revealed.get(),
+                move || render_player_hud(store, is_fullscreen_stage),
+            )
+            .into_element()
+        })
 }
 
 fn render_player_hud(store: AppStore, is_fullscreen_stage: bool) -> impl IntoElement {
     let palette_fn = move || store.current_palette();
-    let hud_icon_px = move || (store.current_icon_size_px() * 0.78).clamp(16.0, 24.0);
-    let play_icon_px = move || (store.current_icon_size_px() * 0.92).clamp(20.0, 28.0);
+    let hud_icon_px = move || (store.current_icon_size_px() * 1.068).clamp(25.0, 36.0);
+    let play_icon_px = move || (store.current_icon_size_px() * 1.044).clamp(25.0, 36.0);
     let dur_memo = computed(move || store.playback_duration_secs.get().unwrap_or(740.0).max(1.0));
     let clock_memo = computed(move || {
         (
@@ -1863,7 +1918,7 @@ fn render_player_hud(store: AppStore, is_fullscreen_stage: bool) -> impl IntoEle
                             move || store.seek_by(10.0),
                         ))
                         .child(ui_scaled_hud_icon_button(
-                            IconId::PlayNext,
+                            IconId::SkipForward,
                             "Play next video in queue",
                             hud_icon_px,
                             || false,
@@ -2182,7 +2237,7 @@ fn render_instant_seekbar(
 
     view()
         .w_full()
-        .h(px(28.0))
+        .h(px(22.0))
         .relative()
         .justify_center()
         .cursor(Cursor::Pointer)
@@ -2247,7 +2302,7 @@ fn render_instant_seekbar(
             let bars = downsample_heatmap(&buckets, 72);
             let mut strip = view()
                 .absolute()
-                .bottom(px(17.0))
+                .bottom(px(14.0))
                 .left_0()
                 .right_0()
                 .h(px(16.0))
@@ -2331,7 +2386,7 @@ fn render_instant_seekbar(
 
             let mut card = view()
                 .absolute()
-                .bottom(px(34.0))
+                .bottom(px(28.0))
                 .left(px(tip_left))
                 .w(px(tip_w))
                 .p(px(6.0))
@@ -7986,18 +8041,617 @@ fn extract_hashtags_from_text(input: &str) -> Vec<String> {
     out
 }
 
-/// Sleek dark bottom HUD overlay for `UiLayoutStyle::CinemaModern`, featuring the segmented
-/// chapter scrub bar, clickable active chapter title (`<Chapter> >`), Autoplay / CC / In-Player
-/// Settings Gear / Mini-Player / Theater / Fullscreen controls, and optional embedded
-/// `InsidePlayer` enhancement icons.
+/// Individual quick-action enhancement tools eligible for the centered Cinema Modern HUD pill.
+/// Intentionally omits the duplicate Settings gear because the Watch HUD already includes a
+/// dedicated Settings gear in its right cluster.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CenterToolId {
+    LoopVideo,
+    StopPlayback,
+    VolumeBooster,
+    FocusMode,
+    CinemaMode,
+    TheaterMode,
+    PopoutPip,
+    SpeedDecrease,
+    SpeedIndicator,
+    SpeedIncrease,
+    VideoFilters,
+    FlipHorizontal,
+    FlipVertical,
+    RotateVideo,
+    Screenshot,
+    Shortcuts,
+    StatsOverlay,
+    AbLoop,
+    SponsorBlock,
+    ExternalPlayer,
+}
+
+/// 3-tier responsive layout decision for the center enhancement pill inside the Watch HUD.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CenterToolsLayout {
+    /// Every enabled tool fits inline inside the frosted center pill.
+    AllInline,
+    /// Leading tools stay inline while remaining tools fold into a `+N` floating popover.
+    Partial { inline_count: usize },
+    /// Very narrow viewport collapses into a compact `Tools (N)` pill opening the popover grid.
+    CompactDrawer,
+}
+
+fn enabled_center_tools(controls: EnhancementBarControls) -> Vec<CenterToolId> {
+    let mut list = Vec::with_capacity(16);
+    if controls.loop_video {
+        list.push(CenterToolId::LoopVideo);
+    }
+    if controls.stop_playback {
+        list.push(CenterToolId::StopPlayback);
+    }
+    if controls.volume_booster {
+        list.push(CenterToolId::VolumeBooster);
+    }
+    if controls.focus_mode {
+        list.push(CenterToolId::FocusMode);
+    }
+    if controls.cinema_mode {
+        list.push(CenterToolId::CinemaMode);
+    }
+    if controls.theater_mode {
+        list.push(CenterToolId::TheaterMode);
+    }
+    if controls.popout_pip {
+        list.push(CenterToolId::PopoutPip);
+    }
+    if controls.speed_decrease {
+        list.push(CenterToolId::SpeedDecrease);
+    }
+    if controls.speed_indicator {
+        list.push(CenterToolId::SpeedIndicator);
+    }
+    if controls.speed_increase {
+        list.push(CenterToolId::SpeedIncrease);
+    }
+    if controls.video_filters {
+        list.push(CenterToolId::VideoFilters);
+    }
+    if controls.flip_horizontal {
+        list.push(CenterToolId::FlipHorizontal);
+    }
+    if controls.flip_vertical {
+        list.push(CenterToolId::FlipVertical);
+    }
+    if controls.rotate_video {
+        list.push(CenterToolId::RotateVideo);
+    }
+    if controls.screenshot {
+        list.push(CenterToolId::Screenshot);
+    }
+    if controls.shortcuts {
+        list.push(CenterToolId::Shortcuts);
+    }
+    if controls.stats_overlay {
+        list.push(CenterToolId::StatsOverlay);
+    }
+    if controls.ab_loop {
+        list.push(CenterToolId::AbLoop);
+    }
+    if controls.sponsorblock {
+        list.push(CenterToolId::SponsorBlock);
+    }
+    if controls.external_player {
+        list.push(CenterToolId::ExternalPlayer);
+    }
+    list
+}
+
+fn estimate_hud_side_widths(stage_w: f32, hud_icon_px: f32) -> (f32, f32) {
+    let btn_w = (hud_icon_px + 8.0).max(32.0);
+    let left_px = btn_w * 4.0
+        + if stage_w >= 680.0 { 76.0 } else { 0.0 }
+        + if stage_w >= 540.0 { 82.0 } else { 0.0 }
+        + if stage_w >= 980.0 { 166.0 } else { 0.0 };
+    let right_px = btn_w * 7.0 + 36.0;
+    (left_px, right_px)
+}
+
+fn compute_center_tools_layout(
+    total: usize,
+    stage_w: f32,
+    left_px: f32,
+    right_px: f32,
+    pill_icon_px: f32,
+) -> CenterToolsLayout {
+    if total == 0 {
+        return CenterToolsLayout::AllInline;
+    }
+    let hud_margins_px = 36.0;
+    let center_budget = (stage_w - left_px - right_px - hud_margins_px).max(0.0);
+    let slot_px = (pill_icon_px + 6.0).max(28.0) + 2.0;
+    let close_chrome_px = 46.0;
+    let more_chrome_px = 44.0;
+
+    if (total as f32) * slot_px + close_chrome_px <= center_budget {
+        return CenterToolsLayout::AllInline;
+    }
+    let avail_for_inline = center_budget - close_chrome_px - more_chrome_px;
+    if avail_for_inline >= slot_px * 2.0 {
+        let inline_count = ((avail_for_inline / slot_px).floor() as usize).clamp(2, total - 1);
+        CenterToolsLayout::Partial { inline_count }
+    } else {
+        CenterToolsLayout::CompactDrawer
+    }
+}
+
+fn append_center_tool(
+    row: View,
+    store: AppStore,
+    tool: CenterToolId,
+    glyph_px_fn: impl Fn() -> f32 + Copy + 'static,
+) -> View {
+    let palette_fn = move || store.current_palette();
+    let ext_preset = move || store.settings.with(|s| s.player.external_player);
+
+    match tool {
+        CenterToolId::LoopVideo => row.child(ui_pill_hud_icon_button(
+            IconId::RepeatOne,
+            move || {
+                if store.watch_looping.get() {
+                    SharedString::from("Loop Video (On)")
+                } else {
+                    SharedString::from("Loop Video")
+                }
+            },
+            glyph_px_fn,
+            move || store.watch_looping.get(),
+            palette_fn,
+            move || store.toggle_loop_video(),
+        )),
+        CenterToolId::StopPlayback => row.child(ui_pill_hud_icon_button(
+            IconId::StopSquare,
+            move || store.tr("controls.icon.stop_playback"),
+            glyph_px_fn,
+            || false,
+            palette_fn,
+            move || store.stop_playback(),
+        )),
+        CenterToolId::VolumeBooster => row.child(ui_pill_hud_icon_button(
+            IconId::VolumeBoost,
+            move || {
+                let (on, gain) = store.settings.with(|s| {
+                    (
+                        s.player.enhancements.audio.boost_enabled,
+                        s.player.enhancements.audio.volume_boost,
+                    )
+                });
+                if on && gain > 1.01 {
+                    SharedString::from(format!("Audio Booster ({gain:.1}x)"))
+                } else {
+                    SharedString::from("Audio Booster (1.0x)")
+                }
+            },
+            glyph_px_fn,
+            move || {
+                store.active_enhancement_popover.get() == EnhancementPopover::AudioBoost
+                    || store.settings.with(|s| {
+                        s.player.enhancements.audio.boost_enabled
+                            && s.player.enhancements.audio.volume_boost > 1.01
+                    })
+            },
+            palette_fn,
+            move || toggle_popover(store, EnhancementPopover::AudioBoost),
+        )),
+        CenterToolId::FocusMode => row.child(ui_pill_hud_icon_button(
+            IconId::FocusScreen,
+            move || {
+                if store.focus_mode.get() {
+                    SharedString::from("Focus Mode (On)")
+                } else {
+                    SharedString::from("Distraction-Free Focus Mode")
+                }
+            },
+            glyph_px_fn,
+            move || store.focus_mode.get(),
+            palette_fn,
+            move || store.toggle_focus_mode(),
+        )),
+        CenterToolId::CinemaMode => row.child(ui_pill_hud_icon_button(
+            IconId::CinemaDim,
+            move || {
+                let (on, opacity) = store.settings.with(|s| {
+                    (
+                        s.player.enhancements.cinema.enabled,
+                        s.player.enhancements.cinema.backdrop_opacity,
+                    )
+                });
+                if on {
+                    SharedString::from(format!("Cinema Dimming ({:.0}%)", opacity * 100.0))
+                } else {
+                    SharedString::from("Cinema Dimming")
+                }
+            },
+            glyph_px_fn,
+            move || {
+                store
+                    .settings
+                    .with(|s| s.player.enhancements.cinema.enabled)
+            },
+            palette_fn,
+            move || store.toggle_cinema_dimming(),
+        )),
+        CenterToolId::TheaterMode => row.child(ui_pill_hud_icon_button(
+            IconId::ExpandPlayer,
+            move || store.tr("player.theater_mode"),
+            glyph_px_fn,
+            move || matches!(store.viewing_mode.get(), ViewingMode::Theatre),
+            palette_fn,
+            move || {
+                if store.is_fullscreen_untracked() {
+                    store.exit_fullscreen();
+                }
+                store.viewing_mode.update(|m| {
+                    *m = match *m {
+                        ViewingMode::Theatre => ViewingMode::Standard,
+                        _ => ViewingMode::Theatre,
+                    };
+                });
+            },
+        )),
+        CenterToolId::PopoutPip => row.child(ui_pill_hud_icon_button(
+            IconId::PictureInPicture,
+            "Pop-up Picture-in-Picture",
+            glyph_px_fn,
+            move || store.pip_window_open.get(),
+            palette_fn,
+            move || store.pip_window_open.update(|v| *v = !*v),
+        )),
+        CenterToolId::SpeedDecrease => row.child(ui_pill_hud_icon_button(
+            IconId::SpeedDown,
+            "Decrease Speed (-0.05x)",
+            glyph_px_fn,
+            || false,
+            palette_fn,
+            move || store.adjust_speed_fine(-1),
+        )),
+        CenterToolId::SpeedIndicator => row.child(ui_pill_hud_icon_button(
+            IconId::Speed,
+            move || {
+                SharedString::from(format!(
+                    "Playback Speed ({:.2}x)",
+                    store.playback.with(|p| p.playback_rate)
+                ))
+            },
+            glyph_px_fn,
+            move || {
+                store.active_enhancement_popover.get() == EnhancementPopover::SpeedControl
+                    || (store.playback.with(|p| p.playback_rate) - 1.0).abs() > 0.01
+            },
+            palette_fn,
+            move || toggle_popover(store, EnhancementPopover::SpeedControl),
+        )),
+        CenterToolId::SpeedIncrease => row.child(ui_pill_hud_icon_button(
+            IconId::SpeedUp,
+            "Increase Speed (+0.05x)",
+            glyph_px_fn,
+            || false,
+            palette_fn,
+            move || store.adjust_speed_fine(1),
+        )),
+        CenterToolId::VideoFilters => row.child(ui_pill_hud_icon_button(
+            IconId::VideoFilters,
+            move || {
+                let (on, preset) = store.settings.with(|s| {
+                    (
+                        s.player.enhancements.filters.enabled,
+                        s.player.enhancements.filters.preset,
+                    )
+                });
+                if on && preset != VideoFilterPreset::Normal {
+                    SharedString::from(format!("Video Filters ({})", filter_short_name(preset)))
+                } else {
+                    SharedString::from("Video Filters")
+                }
+            },
+            glyph_px_fn,
+            move || {
+                store.active_enhancement_popover.get() == EnhancementPopover::VideoFilters
+                    || store
+                        .settings
+                        .with(|s| s.player.enhancements.filters.enabled)
+            },
+            palette_fn,
+            move || toggle_popover(store, EnhancementPopover::VideoFilters),
+        )),
+        CenterToolId::FlipHorizontal => row.child(ui_pill_hud_icon_button(
+            IconId::FlipHorizontal,
+            "Flip Horizontal",
+            glyph_px_fn,
+            move || {
+                store
+                    .settings
+                    .with(|s| s.player.enhancements.transform.flip_horizontal)
+            },
+            palette_fn,
+            move || store.flip_video_horizontal(),
+        )),
+        CenterToolId::FlipVertical => row.child(ui_pill_hud_icon_button(
+            IconId::FlipVertical,
+            "Flip Vertical",
+            glyph_px_fn,
+            move || {
+                store
+                    .settings
+                    .with(|s| s.player.enhancements.transform.flip_vertical)
+            },
+            palette_fn,
+            move || store.flip_video_vertical(),
+        )),
+        CenterToolId::RotateVideo => row.child(ui_pill_hud_icon_button(
+            IconId::RotateCw,
+            move || {
+                let deg = store
+                    .settings
+                    .with(|s| s.player.enhancements.transform.rotation.degrees());
+                if deg == 0 {
+                    SharedString::from("Rotate 90 deg")
+                } else {
+                    SharedString::from(format!("Rotate 90 deg ({deg} deg)"))
+                }
+            },
+            glyph_px_fn,
+            move || {
+                store
+                    .settings
+                    .with(|s| s.player.enhancements.transform.rotation != VideoRotation::Deg0)
+            },
+            palette_fn,
+            move || store.rotate_video_90(),
+        )),
+        CenterToolId::Screenshot => row.child(ui_pill_hud_icon_button(
+            IconId::Screenshot,
+            "Capture Screenshot",
+            glyph_px_fn,
+            || false,
+            palette_fn,
+            move || store.capture_screenshot(),
+        )),
+        CenterToolId::Shortcuts => row.child(ui_pill_hud_icon_button(
+            IconId::Keyboard,
+            "Keyboard Shortcuts (Shift+?)",
+            glyph_px_fn,
+            move || store.shortcuts_modal_open.get(),
+            palette_fn,
+            move || store.shortcuts_modal_open.update(|v| *v = !*v),
+        )),
+        CenterToolId::StatsOverlay => row.child(ui_pill_hud_icon_button(
+            IconId::CodeBrackets,
+            "Stats for Nerds",
+            glyph_px_fn,
+            move || store.stats_for_nerds.get(),
+            palette_fn,
+            move || store.toggle_stats_for_nerds(),
+        )),
+        CenterToolId::AbLoop => row.child(ui_pill_hud_icon_button(
+            IconId::Loop,
+            "A-B Loop",
+            glyph_px_fn,
+            move || {
+                store.playback.with(|p| p.ab_loop.is_some())
+                    || store.active_enhancement_popover.get() == EnhancementPopover::AbLoopControls
+            },
+            palette_fn,
+            move || toggle_popover(store, EnhancementPopover::AbLoopControls),
+        )),
+        CenterToolId::SponsorBlock => row.child(ui_pill_hud_icon_button(
+            IconId::Shield,
+            "SponsorBlock",
+            glyph_px_fn,
+            move || store.active_enhancement_popover.get() == EnhancementPopover::SponsorSubmit,
+            palette_fn,
+            move || toggle_popover(store, EnhancementPopover::SponsorSubmit),
+        )),
+        CenterToolId::ExternalPlayer => row.child(ui_pill_hud_icon_button(
+            IconId::ExternalLink,
+            move || {
+                SharedString::from(format!(
+                    "Open in External Player ({})",
+                    preset_display_name(ext_preset())
+                ))
+            },
+            glyph_px_fn,
+            || false,
+            palette_fn,
+            move || {
+                let preset = store.settings.with_untracked(|s| s.player.external_player);
+                store.launch_active_in_external_player(preset);
+            },
+        )),
+    }
+}
+
+/// Razor-thin `3 px` hairline progress bar shown along the bottom edge of the video stage while
+/// taskbar-style HUD Auto-Hide has tucked the main HUD bar out of sight.
+fn render_autohide_hairline_bar(store: AppStore) -> View {
+    let dur_memo = computed(move || store.playback_duration_secs.get().unwrap_or(740.0).max(1.0));
+    view()
+        .w_full()
+        .h(px(3.0))
+        .relative()
+        .overflow_hidden()
+        .bg(move || {
+            theme()
+                .color("progress-track")
+                .unwrap_or_else(|| theme().muted)
+                .opacity(0.45)
+        })
+        .child(
+            view()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left_0()
+                .style_with(move |s| {
+                    let buf = store.playback_buffered_secs.get();
+                    let dur = dur_memo.get();
+                    let pct = (buf / dur).clamp(0.0, 1.0) as f32;
+                    s.w(relative(pct)).bg(move || {
+                        theme()
+                            .color("progress-buffered")
+                            .unwrap_or_else(|| theme().muted_foreground)
+                            .opacity(0.55)
+                    })
+                }),
+        )
+        .child(
+            view()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left_0()
+                .style_with(move |s| {
+                    let pos = store.playback_pos_secs.get();
+                    let dur = dur_memo.get();
+                    let pct = (pos / dur).clamp(0.0, 1.0) as f32;
+                    s.w(relative(pct)).bg(move || {
+                        theme()
+                            .color("progress-watched")
+                            .unwrap_or_else(|| theme().primary)
+                    })
+                }),
+        )
+}
+
+/// Floating frosted popover positioned directly above the center of the Watch HUD displaying
+/// overflow (`+N`) or narrow-viewport (`Tools (N)`) enhancement tools without growing HUD height.
+fn render_center_overflow_popover(store: AppStore, ui_state: WatchUiState) -> View {
+    let palette_fn = move || store.current_palette();
+    let hud_icon_px = move || (store.current_icon_size_px() * 1.08).clamp(25.0, 36.0);
+    let pill_icon_px = move || (store.current_icon_size_px() * 0.90).clamp(21.0, 30.0);
+
+    view()
+        .absolute()
+        .bottom(px(70.0))
+        .left_0()
+        .right_0()
+        .items_center()
+        .child(
+            view()
+                .max_w(px(360.0))
+                .px_3()
+                .py_2()
+                .gap_2()
+                .rounded_xl()
+                .bg(move || {
+                    theme()
+                        .color("hud-scrim")
+                        .unwrap_or_else(|| AdaptiveColor::from(black()))
+                        .opacity(0.95)
+                })
+                .border_1()
+                .border_color(move || {
+                    theme()
+                        .color("hud-foreground")
+                        .unwrap_or_else(|| theme().primary_foreground)
+                        .opacity(0.16)
+                })
+                .on_mouse_enter(move |_: &MouseEvent| ui_state.hud_bottom_hovered.set(true))
+                .on_mouse_leave(move |_: &MouseEvent| ui_state.hud_bottom_hovered.set(false))
+                .child(dynamic(move || {
+                    let controls = store
+                        .settings
+                        .with(|s| s.player.enhancements.visible_controls);
+                    let tools = enabled_center_tools(controls);
+                    let stage_w = ui_state.measured_stage_w.get();
+                    let h_px = hud_icon_px();
+                    let p_px = pill_icon_px();
+                    let (left_px, right_px) = estimate_hud_side_widths(stage_w, h_px);
+
+                    let items: Vec<CenterToolId> = match compute_center_tools_layout(
+                        tools.len(),
+                        stage_w,
+                        left_px,
+                        right_px,
+                        p_px,
+                    ) {
+                        CenterToolsLayout::AllInline => Vec::new(),
+                        CenterToolsLayout::Partial { inline_count } => {
+                            tools.into_iter().skip(inline_count).collect()
+                        }
+                        CenterToolsLayout::CompactDrawer => tools,
+                    };
+
+                    let header_title = if items.is_empty() {
+                        SharedString::from("Enhancement Tools")
+                    } else {
+                        SharedString::from(format!("Enhancement Tools ({})", items.len()))
+                    };
+
+                    let mut grid = view().flex_row().flex_wrap().items_center().gap_1();
+                    for tool in items {
+                        grid = append_center_tool(grid, store, tool, pill_icon_px);
+                    }
+
+                    view()
+                        .gap_2()
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .gap_3()
+                                .child(
+                                    text(header_title)
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(move || {
+                                            theme()
+                                                .color("hud-foreground")
+                                                .unwrap_or_else(|| theme().primary_foreground)
+                                        }),
+                                )
+                                .child(
+                                    button()
+                                        .accessibility_label("Close tools popover")
+                                        .on_press(move || ui_state.center_overflow_open.set(false))
+                                        .w(px(22.0))
+                                        .h(px(22.0))
+                                        .rounded_full()
+                                        .items_center()
+                                        .justify_center()
+                                        .bg(move || {
+                                            theme()
+                                                .color("hud-foreground")
+                                                .unwrap_or_else(|| theme().primary_foreground)
+                                                .opacity(0.14)
+                                        })
+                                        .transition_colors()
+                                        .duration(MOTION_INSTANT_MS)
+                                        .hover(|s| s.bg(move || theme().destructive))
+                                        .child(icon_svg(
+                                            IconId::CloseSmall,
+                                            palette_fn,
+                                            "hud-foreground",
+                                            13.0,
+                                        )),
+                                ),
+                        )
+                        .child(grid)
+                })),
+        )
+}
+
+/// Sleek 3-zone dark bottom HUD overlay for `UiLayoutStyle::CinemaModern`, featuring the
+/// segmented chapter scrub bar, fixed-height single-row transport + centered frosted enhancement
+/// pill (with circular red-hover close button & 3-tier responsive `+N` overflow), single
+/// Settings gear, and a far-right Windows-taskbar-style Auto-Hide / Pin HUD toggle.
 fn render_cinema_modern_hud(
     store: AppStore,
     is_fullscreen_stage: bool,
     ui_state: WatchUiState,
 ) -> impl IntoElement {
     let palette_fn = move || store.current_palette();
-    let hud_icon_px = move || (store.current_icon_size_px() * 0.76).clamp(16.0, 22.0);
-    let play_icon_px = move || (store.current_icon_size_px() * 0.88).clamp(18.0, 26.0);
+    let hud_icon_px = move || (store.current_icon_size_px() * 1.08).clamp(25.0, 36.0);
+    let play_icon_px = move || (store.current_icon_size_px() * 1.06).clamp(25.0, 36.0);
+    let pill_icon_px = move || (store.current_icon_size_px() * 0.90).clamp(21.0, 30.0);
     let dur_memo = computed(move || store.playback_duration_secs.get().unwrap_or(740.0).max(1.0));
     let clock_memo = computed(move || {
         (
@@ -8012,6 +8666,8 @@ fn render_cinema_modern_hud(
             .with(|p| matches!(p.state, PlaybackState::Playing))
     });
     let muted_memo = computed(move || store.playback.with(|p| matches!(p.mute, MuteMode::Muted)));
+    let hud_auto_hide_memo =
+        computed(move || store.settings.with(|s| s.player.enhancements.hud_auto_hide));
     let inside_controls = computed(move || {
         store.settings.with(|s| {
             (
@@ -8024,39 +8680,40 @@ fn render_cinema_modern_hud(
     });
 
     view()
-        .absolute()
-        .bottom_0()
-        .left_0()
-        .right_0()
-        .px_4()
-        .py_2()
-        .gap_1()
+        .w_full()
+        .px_3()
+        .pt(px(2.0))
+        .pb(px(3.0))
+        .gap(px(2.0))
         .bg(move || {
             theme()
                 .color("hud-scrim")
                 .unwrap_or_else(|| AdaptiveColor::from(black()))
-                .opacity(0.86)
+                .opacity(0.90)
         })
         .child(render_instant_seekbar(store, dur_memo, ab_memo))
         .child(
             view()
+                .w_full()
+                .h(move || Length::from(px((hud_icon_px() + 8.0).max(34.0))))
                 .flex_row()
-                .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap_2()
-                // Left transport cluster + inline volume + clickable active Chapter title
+                // Zone 1: Left transport cluster + responsive volume slider, clock & chapter chip
                 .child(
                     view()
+                        .h_full()
                         .flex_row()
                         .items_center()
-                        .gap_1()
+                        .gap(px(2.0))
+                        .flex_shrink_0()
                         .child(
                             button()
                                 .accessibility_label("Play or pause")
                                 .on_press(move || store.toggle_play_pause())
-                                .w(move || Length::from(px((play_icon_px() + 14.0).max(34.0))))
-                                .h(move || Length::from(px((play_icon_px() + 14.0).max(34.0))))
+                                .w(move || Length::from(px((play_icon_px() + 8.0).max(32.0))))
+                                .h(move || Length::from(px((play_icon_px() + 6.0).max(32.0))))
                                 .rounded_md()
                                 .items_center()
                                 .justify_center()
@@ -8091,7 +8748,7 @@ fn render_cinema_modern_hud(
                             move || store.seek_by(-10.0),
                         ))
                         .child(ui_scaled_hud_icon_button(
-                            IconId::PlayNext,
+                            IconId::SkipForward,
                             "Play next video in queue",
                             hud_icon_px,
                             || false,
@@ -8102,8 +8759,8 @@ fn render_cinema_modern_hud(
                             button()
                                 .accessibility_label("Toggle mute")
                                 .on_press(move || store.toggle_mute())
-                                .w(move || Length::from(px((hud_icon_px() + 14.0).max(34.0))))
-                                .h(move || Length::from(px((hud_icon_px() + 14.0).max(34.0))))
+                                .w(move || Length::from(px((hud_icon_px() + 8.0).max(32.0))))
+                                .h(move || Length::from(px((hud_icon_px() + 6.0).max(32.0))))
                                 .rounded_md()
                                 .items_center()
                                 .justify_center()
@@ -8129,34 +8786,45 @@ fn render_cinema_modern_hud(
                                     )
                                 })),
                         )
-                        .child(view().w(px(72.0)).child(ui_slider(
-                            move || f64::from(store.playback.with(|p| p.volume)),
-                            0.0,
-                            1.0,
-                            0.05,
-                            "Volume",
-                            move |v| store.set_volume(v as f32),
-                        )))
-                        .child(
-                            text(move || {
-                                let (pos_s, dur_s) = clock_memo.get();
-                                SharedString::from(format!(
-                                    "{} / {}",
-                                    format_duration(pos_s),
-                                    format_duration(dur_s),
+                        .child(when(
+                            move || ui_state.measured_stage_w.get() >= 680.0,
+                            move || {
+                                view().w(px(68.0)).child(ui_slider(
+                                    move || f64::from(store.playback.with(|p| p.volume)),
+                                    0.0,
+                                    1.0,
+                                    0.05,
+                                    "Volume",
+                                    move |v| store.set_volume(v as f32),
                                 ))
-                            })
-                            .text_xs()
-                            .tabular_nums()
-                            .ml_2()
-                            .text_color(move || {
-                                theme()
-                                    .color("hud-foreground")
-                                    .unwrap_or_else(|| theme().primary_foreground)
-                            }),
-                        )
-                        // Clickable active chapter indicator (`<Chapter> >`) opening Chapters tab
+                            },
+                        ))
+                        .child(when(
+                            move || ui_state.measured_stage_w.get() >= 540.0,
+                            move || {
+                                text(move || {
+                                    let (pos_s, dur_s) = clock_memo.get();
+                                    SharedString::from(format!(
+                                        "{} / {}",
+                                        format_duration(pos_s),
+                                        format_duration(dur_s),
+                                    ))
+                                })
+                                .text_xs()
+                                .tabular_nums()
+                                .ml_1()
+                                .text_color(move || {
+                                    theme()
+                                        .color("hud-foreground")
+                                        .unwrap_or_else(|| theme().primary_foreground)
+                                })
+                            },
+                        ))
+                        // Clickable active chapter indicator (`<Chapter> >`) when width allows
                         .child(dynamic(move || {
+                            if ui_state.measured_stage_w.get() < 980.0 {
+                                return None;
+                            }
                             let active_idx = ui_state.active_chapter.get();
                             let title = store.watch_video.with(|opt| {
                                 let v = opt.as_ref()?;
@@ -8172,10 +8840,10 @@ fn render_cinema_modern_hud(
                                         ui_state.in_video_tab.set(ModernInVideoTab::Chapters);
                                         store.context_drawer_tab.set(WatchDrawerTab::Chapters);
                                     })
-                                    .ml_2()
+                                    .ml_1()
                                     .px_2()
-                                    .py(px(3.0))
-                                    .max_w(px(220.0))
+                                    .py(px(2.0))
+                                    .max_w(px(160.0))
                                     .rounded_sm()
                                     .flex_row()
                                     .items_center()
@@ -8258,18 +8926,344 @@ fn render_cinema_modern_hud(
                             })
                         })),
                 )
-                // Right HUD cluster: optional InsidePlayer controls + Highlight + Autoplay + CC + Gear + Mini + Theater + Fullscreen
+                // Zone 2: Center frosted Enhancement Pill (fixed height, circular red-hover X, 3-tier +N overflow)
                 .child(
                     view()
-                        .flex_row()
-                        .flex_wrap()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .h_full()
                         .items_center()
-                        .gap_1()
+                        .justify_center()
+                        .overflow_hidden()
                         .child(dynamic(move || {
                             let (show_inside, controls) = inside_controls.get();
-                            show_inside
-                                .then(|| render_custom_controls_cluster(store, controls, true))
-                        }))
+                            if !show_inside {
+                                return None;
+                            }
+                            let tools = enabled_center_tools(controls);
+                            if tools.is_empty() {
+                                return None;
+                            }
+
+                            let h_px = hud_icon_px();
+                            let p_px = pill_icon_px();
+                            let row_h = (h_px + 8.0).max(34.0);
+                            let pill_h = (row_h - 2.0).max(30.0);
+                            let close_sz = (pill_h - 6.0).max(24.0);
+
+                            if !ui_state.center_tools_expanded.get() {
+                                return Some(
+                                    view()
+                                        .h(px(pill_h))
+                                        .px(px(3.0))
+                                        .rounded_full()
+                                        .flex_row()
+                                        .items_center()
+                                        .bg(move || {
+                                            theme()
+                                                .color("hud-foreground")
+                                                .unwrap_or_else(|| theme().primary_foreground)
+                                                .opacity(0.11)
+                                        })
+                                        .border_1()
+                                        .border_color(move || {
+                                            theme()
+                                                .color("hud-foreground")
+                                                .unwrap_or_else(|| theme().primary_foreground)
+                                                .opacity(0.16)
+                                        })
+                                        .child(
+                                            button()
+                                                .accessibility_label("Show enhancement controls")
+                                                .on_press(move || {
+                                                    ui_state.center_tools_expanded.set(true);
+                                                })
+                                                .h(px(close_sz))
+                                                .px(px(8.0))
+                                                .rounded_full()
+                                                .flex_row()
+                                                .items_center()
+                                                .gap(px(5.0))
+                                                .hover(|s| {
+                                                    s.bg(move || {
+                                                        theme()
+                                                            .color("hud-foreground")
+                                                            .unwrap_or_else(|| {
+                                                                theme().primary_foreground
+                                                            })
+                                                            .opacity(0.16)
+                                                    })
+                                                })
+                                                .child(icon_svg(
+                                                    IconId::Sliders,
+                                                    palette_fn,
+                                                    "hud-foreground",
+                                                    17.0,
+                                                ))
+                                                .child(
+                                                    text("Tools")
+                                                        .text_xs()
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(move || {
+                                                            theme()
+                                                                .color("hud-foreground")
+                                                                .unwrap_or_else(|| {
+                                                                    theme().primary_foreground
+                                                                })
+                                                        }),
+                                                ),
+                                        ),
+                                );
+                            }
+
+                            let stage_w = ui_state.measured_stage_w.get();
+                            let (left_px, right_px) = estimate_hud_side_widths(stage_w, h_px);
+
+                            let layout = compute_center_tools_layout(
+                                tools.len(),
+                                stage_w,
+                                left_px,
+                                right_px,
+                                p_px,
+                            );
+
+                            let make_close_btn = move || {
+                                button()
+                                    .accessibility_label("Hide enhancement controls")
+                                    .on_press(move || {
+                                        ui_state.center_tools_expanded.set(false);
+                                        ui_state.center_overflow_open.set(false);
+                                    })
+                                    .w(px(close_sz))
+                                    .h(px(close_sz))
+                                    .rounded_full()
+                                    .items_center()
+                                    .justify_center()
+                                    .bg(move || {
+                                        theme()
+                                            .color("hud-foreground")
+                                            .unwrap_or_else(|| theme().primary_foreground)
+                                            .opacity(0.15)
+                                    })
+                                    .transition_colors()
+                                    .duration(MOTION_INSTANT_MS)
+                                    .hover(|s| s.bg(move || theme().destructive))
+                                    .child(icon_svg(
+                                        IconId::CloseSmall,
+                                        palette_fn,
+                                        "hud-foreground",
+                                        15.0,
+                                    ))
+                            };
+
+                            match layout {
+                                CenterToolsLayout::CompactDrawer => {
+                                    let count = tools.len();
+                                    let is_open = ui_state.center_overflow_open.get();
+                                    Some(
+                                        view()
+                                            .h(px(pill_h))
+                                            .px(px(3.0))
+                                            .rounded_full()
+                                            .flex_row()
+                                            .items_center()
+                                            .bg(move || {
+                                                theme()
+                                                    .color("hud-foreground")
+                                                    .unwrap_or_else(|| theme().primary_foreground)
+                                                    .opacity(0.11)
+                                            })
+                                            .border_1()
+                                            .border_color(move || {
+                                                theme()
+                                                    .color("hud-foreground")
+                                                    .unwrap_or_else(|| theme().primary_foreground)
+                                                    .opacity(0.16)
+                                            })
+                                            .child(
+                                                button()
+                                                    .accessibility_label(
+                                                        "Toggle enhancement tools drawer",
+                                                    )
+                                                    .on_press(move || {
+                                                        ui_state
+                                                            .center_overflow_open
+                                                            .update(|v| *v = !*v);
+                                                    })
+                                                    .h(px(close_sz))
+                                                    .px(px(8.0))
+                                                    .rounded_full()
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .gap(px(5.0))
+                                                    .bg(move || {
+                                                        if is_open {
+                                                            theme().primary
+                                                        } else {
+                                                            AdaptiveColor::TRANSPARENT
+                                                        }
+                                                    })
+                                                    .hover(move |s| {
+                                                        s.bg(move || {
+                                                            if is_open {
+                                                                theme().primary.opacity(0.9)
+                                                            } else {
+                                                                theme()
+                                                                    .color("hud-foreground")
+                                                                    .unwrap_or_else(|| {
+                                                                        theme().primary_foreground
+                                                                    })
+                                                                    .opacity(0.16)
+                                                            }
+                                                        })
+                                                    })
+                                                    .child(icon_svg(
+                                                        IconId::Sliders,
+                                                        palette_fn,
+                                                        "hud-foreground",
+                                                        17.0,
+                                                    ))
+                                                    .child(
+                                                        text(format!("Tools ({count})"))
+                                                            .text_xs()
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .tabular_nums()
+                                                            .text_color(move || {
+                                                                theme()
+                                                                    .color("hud-foreground")
+                                                                    .unwrap_or_else(|| {
+                                                                        theme().primary_foreground
+                                                                    })
+                                                            }),
+                                                    ),
+                                            ),
+                                    )
+                                }
+                                CenterToolsLayout::AllInline => {
+                                    let mut pill = view()
+                                        .h(px(pill_h))
+                                        .pl(px(6.0))
+                                        .pr(px(3.0))
+                                        .rounded_full()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(2.0))
+                                        .bg(move || {
+                                            theme()
+                                                .color("hud-foreground")
+                                                .unwrap_or_else(|| theme().primary_foreground)
+                                                .opacity(0.11)
+                                        })
+                                        .border_1()
+                                        .border_color(move || {
+                                            theme()
+                                                .color("hud-foreground")
+                                                .unwrap_or_else(|| theme().primary_foreground)
+                                                .opacity(0.16)
+                                        });
+                                    for tool in tools {
+                                        pill = append_center_tool(pill, store, tool, pill_icon_px);
+                                    }
+                                    pill = pill
+                                        .child(view().w(px(1.0)).h(px(16.0)).mx_1().bg(move || {
+                                            theme()
+                                                .color("hud-foreground")
+                                                .unwrap_or_else(|| theme().primary_foreground)
+                                                .opacity(0.22)
+                                        }))
+                                        .child(make_close_btn());
+                                    Some(pill)
+                                }
+                                CenterToolsLayout::Partial { inline_count } => {
+                                    let overflow_count = tools.len().saturating_sub(inline_count);
+                                    let is_open = ui_state.center_overflow_open.get();
+                                    let mut pill = view()
+                                        .h(px(pill_h))
+                                        .pl(px(6.0))
+                                        .pr(px(3.0))
+                                        .rounded_full()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(2.0))
+                                        .bg(move || {
+                                            theme()
+                                                .color("hud-foreground")
+                                                .unwrap_or_else(|| theme().primary_foreground)
+                                                .opacity(0.11)
+                                        })
+                                        .border_1()
+                                        .border_color(move || {
+                                            theme()
+                                                .color("hud-foreground")
+                                                .unwrap_or_else(|| theme().primary_foreground)
+                                                .opacity(0.16)
+                                        });
+                                    for tool in tools.into_iter().take(inline_count) {
+                                        pill = append_center_tool(pill, store, tool, pill_icon_px);
+                                    }
+                                    pill = pill
+                                        .child(
+                                            button()
+                                                .accessibility_label(format!(
+                                                    "Show {overflow_count} more enhancement tools"
+                                                ))
+                                                .on_press(move || {
+                                                    ui_state
+                                                        .center_overflow_open
+                                                        .update(|v| *v = !*v);
+                                                })
+                                                .h(px(close_sz))
+                                                .px(px(7.0))
+                                                .rounded_full()
+                                                .items_center()
+                                                .justify_center()
+                                                .bg(move || {
+                                                    if is_open {
+                                                        theme().primary
+                                                    } else {
+                                                        theme()
+                                                            .color("hud-foreground")
+                                                            .unwrap_or_else(|| {
+                                                                theme().primary_foreground
+                                                            })
+                                                            .opacity(0.15)
+                                                    }
+                                                })
+                                                .hover(move |s| s.bg(move || theme().primary))
+                                                .child(
+                                                    text(format!("+{overflow_count}"))
+                                                        .text_xs()
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .tabular_nums()
+                                                        .text_color(move || {
+                                                            theme()
+                                                                .color("hud-foreground")
+                                                                .unwrap_or_else(|| {
+                                                                    theme().primary_foreground
+                                                                })
+                                                        }),
+                                                ),
+                                        )
+                                        .child(view().w(px(1.0)).h(px(16.0)).mx_1().bg(move || {
+                                            theme()
+                                                .color("hud-foreground")
+                                                .unwrap_or_else(|| theme().primary_foreground)
+                                                .opacity(0.22)
+                                        }))
+                                        .child(make_close_btn());
+                                    Some(pill)
+                                }
+                            }
+                        })),
+                )
+                // Zone 3: Right HUD cluster (Highlight + Autoplay + CC + Single Gear + Mini + Theater + Fullscreen + Auto-Hide Pin)
+                .child(
+                    view()
+                        .h_full()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(2.0))
+                        .flex_shrink_0()
                         .child(dynamic(move || {
                             store.sponsor_highlight_secs.get().map(|ts| {
                                 ui_hud_chip(
@@ -8279,9 +9273,10 @@ fn render_cinema_modern_hud(
                                 )
                             })
                         }))
-                        .child(ui_borderless_icon_tooltip_button(
+                        .child(ui_borderless_icon_tooltip_button_scaled(
                             IconId::Repeat,
                             move || store.tr("player.settings.autoplay"),
+                            hud_icon_px,
                             move || store.settings.with(|s| s.player.autoplay_queue),
                             true,
                             palette_fn,
@@ -8291,7 +9286,7 @@ fn render_cinema_modern_hud(
                                 store.update_settings(|s| s.player.autoplay_queue = next);
                             },
                         ))
-                        .child(ui_borderless_icon_tooltip_button(
+                        .child(ui_borderless_icon_tooltip_button_scaled(
                             IconId::Captions,
                             move || {
                                 if !store.captions_enabled.get() {
@@ -8302,6 +9297,7 @@ fn render_cinema_modern_hud(
                                     SharedString::from("Subtitles (On)")
                                 }
                             },
+                            hud_icon_px,
                             move || {
                                 store.captions_enabled.get()
                                     || store.active_enhancement_popover.get()
@@ -8314,9 +9310,10 @@ fn render_cinema_modern_hud(
                                 toggle_popover(store, EnhancementPopover::SubtitlePicker);
                             },
                         ))
-                        .child(ui_borderless_icon_tooltip_button(
+                        .child(ui_borderless_icon_tooltip_button_scaled(
                             IconId::Settings,
                             move || store.tr("player.settings.title"),
+                            hud_icon_px,
                             move || ui_state.player_gear_open.get(),
                             true,
                             palette_fn,
@@ -8330,17 +9327,19 @@ fn render_cinema_modern_hud(
                                 }
                             },
                         ))
-                        .child(ui_borderless_icon_tooltip_button(
+                        .child(ui_borderless_icon_tooltip_button_scaled(
                             IconId::MiniPlayer,
                             "Mini-Player",
+                            hud_icon_px,
                             move || store.mini_player_open.get(),
                             true,
                             palette_fn,
                             move || store.toggle_mini_player(),
                         ))
-                        .child(ui_borderless_icon_tooltip_button(
+                        .child(ui_borderless_icon_tooltip_button_scaled(
                             IconId::Theater,
                             move || store.tr("player.theater_mode"),
+                            hud_icon_px,
                             move || matches!(store.viewing_mode.get(), ViewingMode::Theatre),
                             true,
                             palette_fn,
@@ -8363,7 +9362,7 @@ fn render_cinema_modern_hud(
                                 move || store.exit_fullscreen(),
                             )
                         }))
-                        .child(ui_borderless_icon_tooltip_button(
+                        .child(ui_borderless_icon_tooltip_button_scaled(
                             IconId::Fullscreen,
                             move || {
                                 if store.is_fullscreen() {
@@ -8372,11 +9371,116 @@ fn render_cinema_modern_hud(
                                     SharedString::from("Fullscreen (F)")
                                 }
                             },
+                            hud_icon_px,
                             move || store.is_fullscreen(),
                             true,
                             palette_fn,
                             move || store.toggle_fullscreen(),
-                        )),
+                        ))
+                        .child(view().w(px(1.0)).h(px(18.0)).mx_1().bg(move || {
+                            theme()
+                                .color("hud-foreground")
+                                .unwrap_or_else(|| theme().primary_foreground)
+                                .opacity(0.22)
+                        }))
+                        // Far-right Windows-taskbar-style Auto-Hide / Pin HUD toggle
+                        .child(
+                            button()
+                                .accessibility_label(move || {
+                                    if hud_auto_hide_memo.get() {
+                                        Some(SharedString::from(
+                                            "Auto-Hide HUD On (click to pin HUD)",
+                                        ))
+                                    } else {
+                                        Some(SharedString::from(
+                                            "HUD Pinned (click to auto-hide like taskbar)",
+                                        ))
+                                    }
+                                })
+                                .selected(move || !hud_auto_hide_memo.get())
+                                .on_press(move || {
+                                    let next = !store
+                                        .settings
+                                        .with_untracked(|s| s.player.enhancements.hud_auto_hide);
+                                    store.update_settings(|s| {
+                                        s.player.enhancements.hud_auto_hide = next;
+                                    });
+                                })
+                                .tooltip(
+                                    tooltip()
+                                        .placement(Placement::Top)
+                                        .offset(Points(6.0))
+                                        .delay(120.0)
+                                        .px_2()
+                                        .py(px(3.0))
+                                        .rounded_md()
+                                        .bg(move || {
+                                            theme()
+                                                .color("hud-scrim")
+                                                .unwrap_or_else(|| theme().foreground)
+                                                .opacity(0.92)
+                                        })
+                                        .shadow_md()
+                                        .child(
+                                            text(move || {
+                                                if hud_auto_hide_memo.get() {
+                                                    SharedString::from(
+                                                        "Auto-Hide HUD On (click to pin)",
+                                                    )
+                                                } else {
+                                                    SharedString::from(
+                                                        "Pin HUD (click to auto-hide like taskbar)",
+                                                    )
+                                                }
+                                            })
+                                            .text_xs()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(move || {
+                                                theme()
+                                                    .color("hud-foreground")
+                                                    .unwrap_or_else(|| theme().background)
+                                            }),
+                                        ),
+                                )
+                                .w(move || Length::from(px((hud_icon_px() + 8.0).max(32.0))))
+                                .h(move || Length::from(px((hud_icon_px() + 6.0).max(32.0))))
+                                .items_center()
+                                .justify_center()
+                                .rounded_md()
+                                .bg(move || {
+                                    if !hud_auto_hide_memo.get() {
+                                        theme()
+                                            .color("hud-foreground")
+                                            .unwrap_or_else(|| theme().primary_foreground)
+                                            .opacity(0.18)
+                                    } else {
+                                        AdaptiveColor::TRANSPARENT
+                                    }
+                                })
+                                .transition_colors()
+                                .duration(MOTION_INSTANT_MS)
+                                .hover(|s| {
+                                    s.bg(move || {
+                                        theme()
+                                            .color("hud-foreground")
+                                            .unwrap_or_else(|| theme().primary_foreground)
+                                            .opacity(0.24)
+                                    })
+                                })
+                                .child(dynamic(move || {
+                                    ui_icon(
+                                        if hud_auto_hide_memo.get() {
+                                            IconId::PinAutoHide
+                                        } else {
+                                            IconId::Pin
+                                        },
+                                        palette_fn,
+                                        || ecclesia_tube_core::IconColorMode::Monochrome,
+                                        "hud-foreground",
+                                        move || (hud_icon_px() * 0.86).clamp(22.0, 32.0),
+                                    )
+                                })),
+                        ),
                 ),
         )
 }
@@ -8571,6 +9675,14 @@ fn render_in_player_settings_popover(store: AppStore, ui_state: WatchUiState) ->
             },
             move || store.toggle_stats_for_nerds(),
         ))
+        .child(render_gear_row(
+            || SharedString::from("All Player Settings"),
+            || SharedString::from("Open >"),
+            move || {
+                ui_state.player_gear_open.set(false);
+                store.open_settings(SettingsCategory::Player);
+            },
+        ))
 }
 
 fn render_gear_row(
@@ -8634,7 +9746,18 @@ fn render_cinema_modern_controls_bar(store: AppStore, wide_now: bool) -> impl In
             .flex_wrap()
             .items_center()
             .gap_1()
-            .child(render_custom_controls_cluster(store, controls, false));
+            .child(
+                view()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(2.0))
+                    .px_2()
+                    .py(px(2.0))
+                    .rounded_full()
+                    .bg(move || theme().secondary)
+                    .child(render_custom_controls_cluster(store, controls, false)),
+            );
         if wide_now && center_expanded {
             row.justify_center()
         } else {
@@ -8754,7 +9877,7 @@ fn render_custom_controls_cluster(
     }
     if controls.theater_mode && !on_dark_surface {
         row = row.child(ui_borderless_icon_tooltip_button(
-            IconId::Theater,
+            IconId::ExpandPlayer,
             move || store.tr("player.theater_mode"),
             move || matches!(store.viewing_mode.get(), ViewingMode::Theatre),
             on_dark_surface,
@@ -10976,5 +12099,26 @@ mod tests {
         let bars = downsample_heatmap(&buckets, 20);
         assert_eq!(bars.len(), 20);
         assert!((bars[10] - 1.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn center_tools_layout_adapts_across_wide_medium_and_narrow_widths() {
+        let all = enabled_center_tools(EnhancementBarControls::all_enabled());
+        assert_eq!(all.len(), 20);
+        let defaults = enabled_center_tools(EnhancementBarControls::default());
+        assert_eq!(defaults.len(), 9);
+
+        assert_eq!(
+            compute_center_tools_layout(9, 1280.0, 260.0, 260.0, 22.5),
+            CenterToolsLayout::AllInline
+        );
+        assert!(matches!(
+            compute_center_tools_layout(15, 860.0, 240.0, 250.0, 22.5),
+            CenterToolsLayout::Partial { inline_count } if (2..15).contains(&inline_count)
+        ));
+        assert_eq!(
+            compute_center_tools_layout(15, 520.0, 210.0, 240.0, 22.5),
+            CenterToolsLayout::CompactDrawer
+        );
     }
 }

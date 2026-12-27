@@ -7297,7 +7297,7 @@ impl ControlToggleId {
             Self::Shortcuts => IconId::Keyboard,
             Self::StatsOverlay => IconId::CodeBrackets,
             Self::Settings => IconId::Settings,
-            Self::TheaterMode => IconId::Theater,
+            Self::TheaterMode => IconId::ExpandPlayer,
             Self::RotateVideo => IconId::RotateCw,
             Self::AbLoop => IconId::Loop,
             Self::SponsorBlock => IconId::Shield,
@@ -7436,8 +7436,9 @@ fn render_controls_customization_card(store: AppStore) -> impl IntoElement {
                                     s.player.enhancements.visible_controls =
                                         EnhancementBarControls::default();
                                     s.player.enhancements.control_bar_placement =
-                                        ControlBarPlacement::BelowPlayer;
+                                        ControlBarPlacement::InsidePlayer;
                                     s.player.enhancements.center_control_bar_expanded = true;
+                                    s.player.enhancements.hud_auto_hide = false;
                                 });
                             },
                         )),
@@ -7651,6 +7652,16 @@ fn render_controls_customization_card(store: AppStore) -> impl IntoElement {
             move |on| {
                 store.update_settings(|s| {
                     s.player.enhancements.center_control_bar_expanded = on;
+                });
+            },
+        ))
+        // Windows-taskbar-style HUD Auto-Hide toggle
+        .child(ui_switch(
+            move || store.settings.with(|s| s.player.enhancements.hud_auto_hide),
+            "Auto-hide Watch HUD until hovered (taskbar style)",
+            move |on| {
+                store.update_settings(|s| {
+                    s.player.enhancements.hud_auto_hide = on;
                 });
             },
         ))

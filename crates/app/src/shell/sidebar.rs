@@ -3,7 +3,9 @@
 //! channel avatars, configurable Channels Grid columns (`2..=5`), nested folder tree, and
 //! privacy/parental status footer.
 
-use ecclesia_tube_core::{LocalMediaKind, SidebarChannelsLayout, Subscription};
+use std::collections::HashSet;
+
+use ecclesia_tube_core::{ChannelId, LocalMediaKind, SidebarChannelsLayout, Subscription};
 use nsh_base::{button, theme, tooltip};
 use nsh_core::AccessibilityActionDef;
 use nsh_core::prelude::*;
@@ -11,7 +13,7 @@ use nsh_core::prelude::*;
 use crate::state::{
     AppRoute, AppStore, FolderTreeRow, LocalMediaFilter, SettingsCategory, SidebarMode,
 };
-use crate::ui::components::{BadgeTone, ui_badge, ui_separator};
+use crate::ui::components::{BadgeTone, format_compact_count, ui_badge, ui_separator};
 use crate::ui::i18n::is_rtl;
 use crate::ui::icons::{IconId, icon_svg, ui_icon};
 use crate::ui::motion::MOTION_FAST_MS;
@@ -26,7 +28,7 @@ const AVATAR_FALLBACK_HEX: [&str; 8] = [
 pub(crate) fn sidebar(store: AppStore) -> impl IntoElement {
     let palette_fn = move || store.current_palette();
     let icon_mode_fn = move || store.current_icon_mode();
-    let sidebar_icon_px = move || (store.current_icon_size_px() * 0.80).clamp(16.0, 24.0);
+    let sidebar_icon_px = move || (store.current_icon_size_px() * 0.92).clamp(16.0, 32.0);
     let is_local = computed(move || store.is_local_workspace());
 
     let is_rail = move || {
@@ -281,7 +283,7 @@ pub(crate) fn sidebar(store: AppStore) -> impl IntoElement {
                         })
                         .gap_2()
                         .w_full()
-                        .h(px(34.0))
+                        .h(px(38.0))
                         .rounded(move || theme().radius)
                         .hover(|s| s.bg(move || theme().sidebar_accent))
                         .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
@@ -519,7 +521,7 @@ fn render_local_sidebar_body(store: AppStore) -> impl IntoElement {
 fn render_online_sidebar_body(store: AppStore) -> impl IntoElement {
     let palette_fn = move || store.current_palette();
     let icon_mode_fn = move || store.current_icon_mode();
-    let sub_icon_px = move || (store.current_icon_size_px() * 0.70).clamp(15.0, 22.0);
+    let sub_icon_px = move || (store.current_icon_size_px() * 0.792).clamp(15.0, 28.0);
     let is_rail = move || {
         matches!(store.sidebar_mode.get(), SidebarMode::Rail)
             || store.settings.with(|s| s.appearance.hide_sidebar_labels)
@@ -770,7 +772,17 @@ fn render_sidebar_channels_section(store: AppStore) -> impl IntoElement {
                 .settings
                 .with(|s| s.appearance.sidebar_channels_layout);
             let blur_thumbs = store.settings.with(|s| s.distraction.blur_thumbnails);
+            let hide_subs = store
+                .settings
+                .with(|s| s.distraction.hide_subscriber_counts);
             let active_route = store.current_route();
+            let live_channels: HashSet<ChannelId> = store.feed_items.with(|items| {
+                items
+                    .iter()
+                    .filter(|item| item.video.is_live)
+                    .map(|item| item.video.channel_id.clone())
+                    .collect()
+            });
 
             if subs.is_empty() {
                 return view().into_element();
@@ -784,31 +796,19 @@ fn render_sidebar_channels_section(store: AppStore) -> impl IntoElement {
                             &active_route,
                             AppRoute::Channel(cid) if cid == &sub.channel_id
                         );
+                        let is_live = live_channels.contains(&sub.channel_id);
                         let name = SharedString::from(sub.channel_name.clone());
                         let cid_click = sub.channel_id.clone();
                         let cname_click = sub.channel_name.clone();
                         col = col.child(
                             button()
                                 .accessibility_label(name.clone())
-                                .tooltip(
-                                    tooltip()
-                                        .placement(Placement::Right)
-                                        .offset(Points(10.0))
-                                        .delay(120.0)
-                                        .px_2()
-                                        .py_1()
-                                        .rounded(move || theme().radius)
-                                        .border_1()
-                                        .border_color(move || theme().border)
-                                        .bg(move || theme().popover)
-                                        .shadow_md()
-                                        .child(
-                                            text(name.clone())
-                                                .text_xs()
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(move || theme().popover_foreground),
-                                        ),
-                                )
+                                .tooltip(render_channel_tooltip(
+                                    name.clone(),
+                                    sub.subscriber_count,
+                                    is_live,
+                                    hide_subs,
+                                ))
                                 .on_press(move || {
                                     store
                                         .open_channel(cid_click.clone(), Some(cname_click.clone()));
@@ -828,7 +828,7 @@ fn render_sidebar_channels_section(store: AppStore) -> impl IntoElement {
                                     }
                                 })
                                 .hover(|s| s.bg(move || theme().sidebar_accent))
-                                .child(render_channel_avatar(&sub, 24.0, is_active, blur_thumbs))
+                                .child(render_channel_avatar(&sub, 27.0, is_active, blur_thumbs))
                                 .child(
                                     text(name)
                                         .flex_1()
@@ -841,7 +841,19 @@ fn render_sidebar_channels_section(store: AppStore) -> impl IntoElement {
                                         })
                                         .number_of_lines(1u32)
                                         .text_color(move || theme().sidebar_foreground),
-                                ),
+                                )
+                                .child(if is_live {
+                                    Some(
+                                        view()
+                                            .w(px(7.0))
+                                            .h(px(7.0))
+                                            .flex_shrink_0()
+                                            .rounded_full()
+                                            .bg(move || theme().destructive),
+                                    )
+                                } else {
+                                    None
+                                }),
                         );
                     }
                     col.into_element()
@@ -854,7 +866,7 @@ fn render_sidebar_channels_section(store: AppStore) -> impl IntoElement {
                     let cell_px = ((inner_w - gap_px * (cols.saturating_sub(1) as f32))
                         / (cols as f32))
                         .floor()
-                        .clamp(28.0, 68.0);
+                        .clamp(32.0, 74.0);
 
                     let mut rows_col = view().px(px(4.0)).pt_1().gap(px(gap_px));
                     for chunk in subs.chunks(cols) {
@@ -864,6 +876,7 @@ fn render_sidebar_channels_section(store: AppStore) -> impl IntoElement {
                                 &active_route,
                                 AppRoute::Channel(cid) if cid == &sub.channel_id
                             );
+                            let is_live = live_channels.contains(&sub.channel_id);
                             let name = SharedString::from(sub.channel_name.clone());
                             let cid_click = sub.channel_id.clone();
                             let cname_click = sub.channel_name.clone();
@@ -872,25 +885,12 @@ fn render_sidebar_channels_section(store: AppStore) -> impl IntoElement {
                             row = row.child(
                                 button()
                                     .accessibility_label(name.clone())
-                                    .tooltip(
-                                        tooltip()
-                                            .placement(Placement::Right)
-                                            .offset(Points(10.0))
-                                            .delay(120.0)
-                                            .px_2()
-                                            .py_1()
-                                            .rounded(move || theme().radius)
-                                            .border_1()
-                                            .border_color(move || theme().border)
-                                            .bg(move || theme().popover)
-                                            .shadow_md()
-                                            .child(
-                                                text(name)
-                                                    .text_xs()
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(move || theme().popover_foreground),
-                                            ),
-                                    )
+                                    .tooltip(render_channel_tooltip(
+                                        name,
+                                        sub.subscriber_count,
+                                        is_live,
+                                        hide_subs,
+                                    ))
                                     .on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
                                     .on_mouse_leave(move |_: &MouseEvent| hovered.set(false))
                                     .on_press(move || {
@@ -899,6 +899,7 @@ fn render_sidebar_channels_section(store: AppStore) -> impl IntoElement {
                                             Some(cname_click.clone()),
                                         );
                                     })
+                                    .relative()
                                     .w(px(cell_px))
                                     .h(px(cell_px))
                                     .rounded_full()
@@ -923,10 +924,26 @@ fn render_sidebar_channels_section(store: AppStore) -> impl IntoElement {
                                     .hover(|s| s.bg(move || theme().sidebar_accent))
                                     .child(render_channel_avatar(
                                         sub,
-                                        (cell_px - 6.0).max(24.0),
+                                        (cell_px - 6.0).max(27.0),
                                         is_active,
                                         blur_thumbs,
-                                    )),
+                                    ))
+                                    .child(if is_live {
+                                        Some(
+                                            view()
+                                                .absolute()
+                                                .bottom(px(0.0))
+                                                .right(px(0.0))
+                                                .w(px(10.0))
+                                                .h(px(10.0))
+                                                .rounded_full()
+                                                .bg(move || theme().destructive)
+                                                .border_2()
+                                                .border_color(move || theme().sidebar),
+                                        )
+                                    } else {
+                                        None
+                                    }),
                             );
                         }
                         rows_col = rows_col.child(row);
@@ -935,6 +952,72 @@ fn render_sidebar_channels_section(store: AppStore) -> impl IntoElement {
                 }
             }
         }))
+}
+
+/// Renders the prototype-matched floating hover card for a subscribed channel in both List and
+/// Grid sidebar modes, showing the channel name, live dot (when streaming), and formatted
+/// subscriber count (when publicly disclosed and not hidden by Distraction-Free settings).
+fn render_channel_tooltip(
+    name: SharedString,
+    subscriber_count: Option<u64>,
+    is_live: bool,
+    hide_subscriber_counts: bool,
+) -> impl IntoElement {
+    let subs_label = (!hide_subscriber_counts)
+        .then_some(subscriber_count)
+        .flatten()
+        .map(|count| format!("{} subscribers", format_compact_count(count)));
+    let meta_line = match (is_live, subs_label) {
+        (true, Some(subs)) => Some(SharedString::from(format!("Live now | {subs}"))),
+        (true, None) => Some(SharedString::from("Live now")),
+        (false, Some(subs)) => Some(SharedString::from(subs)),
+        (false, None) => None,
+    };
+
+    tooltip()
+        .placement(Placement::Right)
+        .offset(Points(10.0))
+        .delay(120.0)
+        .px(px(10.0))
+        .py(px(6.0))
+        .rounded(move || theme().radius)
+        .border_1()
+        .border_color(move || theme().border)
+        .bg(move || theme().popover)
+        .shadow_md()
+        .child(
+            view()
+                .gap(px(2.0))
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(if is_live {
+                            Some(
+                                view()
+                                    .w(px(7.0))
+                                    .h(px(7.0))
+                                    .flex_shrink_0()
+                                    .rounded_full()
+                                    .bg(move || theme().destructive),
+                            )
+                        } else {
+                            None
+                        })
+                        .child(
+                            text(name)
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(move || theme().popover_foreground),
+                        ),
+                )
+                .child(meta_line.map(|line| {
+                    text(line)
+                        .text_xs()
+                        .text_color(move || theme().muted_foreground)
+                })),
+        )
 }
 
 fn sidebar_mode_micro_btn(
@@ -1214,7 +1297,7 @@ fn sidebar_nav_button(
 ) -> impl IntoElement {
     let palette_fn = move || store.current_palette();
     let icon_mode_fn = move || store.current_icon_mode();
-    let sidebar_icon_px = move || (store.current_icon_size_px() * 0.80).clamp(16.0, 24.0);
+    let sidebar_icon_px = move || (store.current_icon_size_px() * 0.92).clamp(16.0, 32.0);
     let is_rail = move || {
         matches!(store.sidebar_mode.get(), SidebarMode::Rail)
             || store.settings.with(|s| s.appearance.hide_sidebar_labels)
@@ -1247,7 +1330,7 @@ fn sidebar_nav_button(
         .items_center()
         .justify_between()
         .w_full()
-        .h(px(34.0))
+        .h(px(38.0))
         .style_with(move |s| {
             if is_rail() {
                 s.justify_center().px_1()

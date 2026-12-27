@@ -31,6 +31,8 @@ powershell -ExecutionPolicy Bypass -File platforms/windows/download-installer.ps
 [CmdletBinding()]
 param(
     [string] $RunId = '',
+    [ValidateSet('x64', 'arm64', 'x86', 'all')]
+    [string] $Arch = 'x64',
     [int] $Release = 0,
     [string] $OutDir = 'dist',
     [string] $Date = (Get-Date -Format 'yy-MM-dd')
@@ -62,72 +64,76 @@ try {
     $outAbs = if ([IO.Path]::IsPathRooted($OutDir)) { $OutDir } else { Join-Path $root $OutDir }
     New-Item -ItemType Directory -Force -Path $outAbs | Out-Null
 
-    if ($Release -le 0) {
-        $maxExisting = 0
-        Get-ChildItem -Path $outAbs -File -Filter 'EcclesiaTube-v*-win*-x64.*' -ErrorAction SilentlyContinue | ForEach-Object {
-            if ($_.Name -match '^EcclesiaTube-v\d{2}-\d{2}-\d{2}\.(\d+)-v') {
-                $n = [int]$Matches[1]
-                if ($n -gt $maxExisting) { $maxExisting = $n }
-            }
-        }
-        $Release = $maxExisting + 1
-    }
-
-    $baseName = "EcclesiaTube-v$Date.$Release-v$version-win-x64"
-    $targetMsi = Join-Path $outAbs "$baseName.msi"
-    $targetExe = Join-Path $outAbs "$baseName.exe"
-    if ((Test-Path -LiteralPath $targetMsi) -or (Test-Path -LiteralPath $targetExe)) {
-        throw "Refusing to overwrite existing release $baseName in $outAbs (pass a higher -Release number)"
-    }
-
-    $tmp = Join-Path ([IO.Path]::GetTempPath()) "ecclesiatube-dl-$RunId-$PID"
-    New-Item -ItemType Directory -Force -Path $tmp | Out-Null
-    try {
-        gh run download $RunId --name 'EcclesiaTube-windows-x64-installers' --dir $tmp
-        if ($LASTEXITCODE -ne 0) { throw "Failed to download installers from run $RunId" }
-
-        $expectedHashes = @{}
-        $sumsPath = Join-Path $tmp 'SHA256SUMS.txt'
-        if (Test-Path -LiteralPath $sumsPath) {
-            Get-Content -LiteralPath $sumsPath | ForEach-Object {
-                if ($_ -match '^([0-9a-fA-F]{64})\s+(.+)$') {
-                    $expectedHashes[$Matches[2].Trim()] = $Matches[1].ToLowerInvariant()
+    $archList = if ($Arch -eq 'all') { @('x64', 'arm64', 'x86') } else { @($Arch) }
+    foreach ($targetArch in $archList) {
+        $archRelease = $Release
+        if ($archRelease -le 0) {
+            $maxExisting = 0
+            Get-ChildItem -Path $outAbs -File -Filter "EcclesiaTube-v*-win*-$targetArch.*" -ErrorAction SilentlyContinue | ForEach-Object {
+                if ($_.Name -match '^EcclesiaTube-v\d{2}-\d{2}-\d{2}\.(\d+)-v') {
+                    $n = [int]$Matches[1]
+                    if ($n -gt $maxExisting) { $maxExisting = $n }
                 }
             }
+            $archRelease = $maxExisting + 1
         }
 
-        $msiSrc = Get-ChildItem -Path $tmp -File -Filter '*.msi' | Select-Object -First 1
-        $exeSrc = Get-ChildItem -Path $tmp -File -Filter '*.exe' | Select-Object -First 1
-        if (-not $msiSrc -and -not $exeSrc) {
-            throw "No .msi or .exe installers found in run $RunId artifact"
+        $baseName = "EcclesiaTube-v$Date.$archRelease-v$version-win-$targetArch"
+        $targetMsi = Join-Path $outAbs "$baseName.msi"
+        $targetExe = Join-Path $outAbs "$baseName.exe"
+        if ((Test-Path -LiteralPath $targetMsi) -or (Test-Path -LiteralPath $targetExe)) {
+            throw "Refusing to overwrite existing release $baseName in $outAbs (pass a higher -Release number)"
         }
 
-        foreach ($pair in @(
-            @{ Src = $msiSrc; Dst = $targetMsi },
-            @{ Src = $exeSrc; Dst = $targetExe }
-        )) {
-            if (-not $pair.Src) { continue }
-            $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $pair.Src.FullName).Hash.ToLowerInvariant()
-            if ($expectedHashes.ContainsKey($pair.Src.Name) -and $expectedHashes[$pair.Src.Name] -ne $actual) {
-                throw "SHA-256 mismatch for $($pair.Src.Name): expected $($expectedHashes[$pair.Src.Name]), got $actual"
+        $tmp = Join-Path ([IO.Path]::GetTempPath()) "ecclesiatube-dl-$RunId-$targetArch-$PID"
+        New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+        try {
+            gh run download $RunId --name "EcclesiaTube-windows-$targetArch-installers" --dir $tmp
+            if ($LASTEXITCODE -ne 0) { throw "Failed to download $targetArch installers from run $RunId" }
+
+            $expectedHashes = @{}
+            $sumsPath = Join-Path $tmp 'SHA256SUMS.txt'
+            if (Test-Path -LiteralPath $sumsPath) {
+                Get-Content -LiteralPath $sumsPath | ForEach-Object {
+                    if ($_ -match '^([0-9a-fA-F]{64})\s+(.+)$') {
+                        $expectedHashes[$Matches[2].Trim()] = $Matches[1].ToLowerInvariant()
+                    }
+                }
             }
-            Copy-Item -LiteralPath $pair.Src.FullName -Destination $pair.Dst
-            $item = Get-Item -LiteralPath $pair.Dst
-            Write-Output ("Archived: {0} ({1:N2} MB) sha256={2}" -f $item.FullName, ($item.Length / 1MB), $actual)
-        }
 
-        $allSums = Get-ChildItem -Path $outAbs -File |
-            Where-Object { $_.Extension -in @('.msi', '.exe') } |
-            Sort-Object Name |
-            ForEach-Object {
-                $h = (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash.ToLowerInvariant()
-                "$h  $($_.Name)"
+            $msiSrc = Get-ChildItem -Path $tmp -File -Filter '*.msi' | Select-Object -First 1
+            $exeSrc = Get-ChildItem -Path $tmp -File -Filter '*.exe' | Select-Object -First 1
+            if (-not $msiSrc -and -not $exeSrc) {
+                throw "No .msi or .exe installers found in run $RunId ($targetArch) artifact"
             }
-        $allSums | Set-Content -Path (Join-Path $outAbs 'SHA256SUMS.txt') -Encoding ascii
+
+            foreach ($pair in @(
+                @{ Src = $msiSrc; Dst = $targetMsi },
+                @{ Src = $exeSrc; Dst = $targetExe }
+            )) {
+                if (-not $pair.Src) { continue }
+                $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $pair.Src.FullName).Hash.ToLowerInvariant()
+                if ($expectedHashes.ContainsKey($pair.Src.Name) -and $expectedHashes[$pair.Src.Name] -ne $actual) {
+                    throw "SHA-256 mismatch for $($pair.Src.Name): expected $($expectedHashes[$pair.Src.Name]), got $actual"
+                }
+                Copy-Item -LiteralPath $pair.Src.FullName -Destination $pair.Dst
+                $item = Get-Item -LiteralPath $pair.Dst
+                Write-Output ("Archived: {0} ({1:N2} MB) sha256={2}" -f $item.FullName, ($item.Length / 1MB), $actual)
+            }
+        }
+        finally {
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $tmp
+        }
     }
-    finally {
-        Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $tmp
-    }
+
+    $allSums = Get-ChildItem -Path $outAbs -File |
+        Where-Object { $_.Extension -in @('.msi', '.exe') } |
+        Sort-Object Name |
+        ForEach-Object {
+            $h = (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash.ToLowerInvariant()
+            "$h  $($_.Name)"
+        }
+    $allSums | Set-Content -Path (Join-Path $outAbs 'SHA256SUMS.txt') -Encoding ascii
 }
 finally {
     Pop-Location

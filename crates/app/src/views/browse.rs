@@ -1263,13 +1263,27 @@ pub(crate) fn channels_view(store: AppStore) -> impl IntoElement {
                                                     )
                                                     .child(
                                                         text(move || {
-                                                            SharedString::from(
-                                                                sub_sig
-                                                                    .get()
-                                                                    .channel_id
-                                                                    .as_str()
-                                                                    .to_owned(),
-                                                            )
+                                                            let sub = sub_sig.get();
+                                                            let hide_subs = store.settings.with(
+                                                                |s| {
+                                                                    s.distraction
+                                                                        .hide_subscriber_counts
+                                                                },
+                                                            );
+                                                            match (hide_subs, sub.subscriber_count)
+                                                            {
+                                                                (false, Some(count)) => {
+                                                                    SharedString::from(format!(
+                                                                        "{} subscribers",
+                                                                        format_compact_count(count)
+                                                                    ))
+                                                                }
+                                                                _ => SharedString::from(
+                                                                    sub.channel_id
+                                                                        .as_str()
+                                                                        .to_owned(),
+                                                                ),
+                                                            }
                                                         })
                                                         .text_xs()
                                                         .text_color(move || {

@@ -16,7 +16,7 @@ use crate::ui::icons::{IconId, ui_icon};
 
 /// Renders Zone 2 omnibar and its collapsible Search Filters strip.
 pub(crate) fn omnibar(store: AppStore) -> impl IntoElement {
-    let toolbar_icon_px = move || (store.current_icon_size_px() * 0.78).clamp(16.0, 24.0);
+    let toolbar_icon_px = move || (store.current_icon_size_px() * 0.948).clamp(16.0, 32.0);
 
     let search_hidden = move || {
         store.settings.with(|s| s.parental.hide_search_bar) && !store.parental_unlocked.get()
@@ -460,7 +460,7 @@ fn render_omnibar_trailing_utilities(
                 .flex_row()
                 .items_center()
                 .gap_1()
-                .h(px(34.0))
+                .h(px(38.0))
                 .px_2()
                 .rounded(move || theme().radius)
                 .hover(|s| s.bg(move || theme().accent))
@@ -498,7 +498,7 @@ fn render_omnibar_trailing_utilities(
                 .flex_row()
                 .items_center()
                 .gap_2()
-                .h(px(34.0))
+                .h(px(38.0))
                 .when(pill_command, |b| b.px_3().rounded_full())
                 .when(!pill_command, |b| {
                     b.px_2()

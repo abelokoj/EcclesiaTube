@@ -123,6 +123,7 @@ fn core_store_and_encrypted_crdt_sync_converge_without_leaking_parental_secrets(
         channel_id: cid.clone(),
         channel_name: "Rust Graphics Lab".to_owned(),
         avatar_url: None,
+        subscriber_count: Some(14_300),
         folder_id: Some(child_folder.clone()),
         rss_etag: Some("\"etag-e2e\"".to_owned()),
         subscribed_at_unix: 150,

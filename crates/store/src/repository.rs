@@ -450,7 +450,7 @@ impl Store {
 
         let placeholders: Vec<&str> = target_folders.iter().map(|_| "?").collect();
         let sql = format!(
-            "SELECT DISTINCT s.channel_id, s.channel_name, s.avatar_url, s.folder_id, s.rss_etag, s.subscribed_at_unix
+            "SELECT DISTINCT s.channel_id, s.channel_name, s.avatar_url, s.subscriber_count, s.folder_id, s.rss_etag, s.subscribed_at_unix
              FROM subscriptions s
              INNER JOIN subscription_folder_members m
                  ON m.profile_id = s.profile_id AND m.channel_id = s.channel_id
@@ -541,7 +541,7 @@ impl Store {
         profile_id: &ProfileId,
     ) -> Result<Vec<Subscription>, StoreError> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT channel_id, channel_name, avatar_url, folder_id, rss_etag, subscribed_at_unix
+            "SELECT channel_id, channel_name, avatar_url, subscriber_count, folder_id, rss_etag, subscribed_at_unix
              FROM subscriptions
              WHERE profile_id = ?1
              ORDER BY channel_name COLLATE NOCASE ASC",
@@ -2435,11 +2435,12 @@ impl Store {
     ) -> Result<(), StoreError> {
         self.conn.execute(
             "INSERT INTO subscriptions (
-                profile_id, channel_id, channel_name, avatar_url, folder_id, rss_etag, subscribed_at_unix
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                profile_id, channel_id, channel_name, avatar_url, subscriber_count, folder_id, rss_etag, subscribed_at_unix
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT(profile_id, channel_id) DO UPDATE SET
                 channel_name = excluded.channel_name,
                 avatar_url = COALESCE(excluded.avatar_url, subscriptions.avatar_url),
+                subscriber_count = COALESCE(excluded.subscriber_count, subscriptions.subscriber_count),
                 folder_id = COALESCE(excluded.folder_id, subscriptions.folder_id),
                 rss_etag = COALESCE(excluded.rss_etag, subscriptions.rss_etag)",
             params![
@@ -2447,6 +2448,8 @@ impl Store {
                 sub.channel_id.as_str(),
                 sub.channel_name,
                 sub.avatar_url,
+                sub.subscriber_count
+                    .map(|c| i64::try_from(c).unwrap_or(i64::MAX)),
                 sub.folder_id.as_ref().map(FolderId::as_str),
                 sub.rss_etag,
                 sub.subscribed_at_unix,
@@ -2518,6 +2521,7 @@ type RawSubscriptionRow = (
     String,
     String,
     Option<String>,
+    Option<i64>,
     Option<String>,
     Option<String>,
     i64,
@@ -2531,6 +2535,7 @@ fn map_subscription_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<RawSubscripti
         r.get(3)?,
         r.get(4)?,
         r.get(5)?,
+        r.get(6)?,
     ))
 }
 
@@ -2542,7 +2547,15 @@ where
 {
     let mut out = Vec::new();
     for row in rows {
-        let (channel_id, channel_name, avatar_url, folder_id, rss_etag, subscribed_at_unix) = row?;
+        let (
+            channel_id,
+            channel_name,
+            avatar_url,
+            subscriber_count,
+            folder_id,
+            rss_etag,
+            subscribed_at_unix,
+        ) = row?;
         let folder_id = match folder_id {
             Some(fid) => Some(FolderId::try_new(fid)?),
             None => None,
@@ -2551,6 +2564,7 @@ where
             channel_id: ChannelId::try_new(channel_id)?,
             channel_name,
             avatar_url,
+            subscriber_count: subscriber_count.and_then(|c| u64::try_from(c).ok()),
             folder_id,
             rss_etag,
             subscribed_at_unix,

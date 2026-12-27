@@ -40,11 +40,13 @@ powershell -ExecutionPolicy Bypass -File platforms/windows/build-msi.ps1 -Releas
 [CmdletBinding()]
 param(
     [int] $Release = -1,
+    [ValidateSet('x64', 'arm64', 'x86')]
+    [string] $Arch = 'x64',
     [string] $Exe = 'target/release/ecclesiatube.exe',
     [string] $CliExe = 'target/release/ecclesiatube-cli.exe',
     [string] $OutDir = 'dist',
     [string] $Date = (Get-Date -Format 'yy-MM-dd'),
-    # Visual C++ runtime folder (Microsoft.VC143.CRT, x64); auto-detected under Visual Studio when omitted.
+    # Visual C++ runtime folder (Microsoft.VC14*.CRT for target Arch); auto-detected under Visual Studio when omitted.
     [string] $CrtDir
 )
 
@@ -583,6 +585,16 @@ function Convert-ToDib32Ico([string] $srcIcoPath, [string] $dstIcoPath) {
     [IO.File]::WriteAllBytes($dstIcoPath, $buf)
 }
 
+$is64Bit = ($Arch -ne 'x86')
+$msiTemplate = switch ($Arch) {
+    'x64'   { 'x64;1033' }
+    'arm64' { 'Arm64;1033' }
+    'x86'   { 'Intel;1033' }
+}
+$progFilesDir = if ($is64Bit) { 'ProgramFiles64Folder' } else { 'ProgramFilesFolder' }
+$sysDir       = if ($is64Bit) { 'System64Folder' } else { 'SystemFolder' }
+$compAttrs    = if ($is64Bit) { 260 } else { 4 }
+
 $root = Resolve-Path (Join-Path $PSScriptRoot '../..')
 Push-Location $root
 try {
@@ -592,16 +604,16 @@ try {
         Select-Object -First 1).Matches[0].Groups[1].Value
     if (-not $CrtDir) {
         $CrtDir = Get-ChildItem -Directory -ErrorAction SilentlyContinue -Path @(
-            "${env:ProgramFiles}\Microsoft Visual Studio\*\*\VC\Redist\MSVC\*\x64\Microsoft.VC14*.CRT",
-            "${env:ProgramFiles(x86)}\Microsoft Visual Studio\*\*\VC\Redist\MSVC\*\x64\Microsoft.VC14*.CRT"
+            "${env:ProgramFiles}\Microsoft Visual Studio\*\*\VC\Redist\MSVC\*\$Arch\Microsoft.VC14*.CRT",
+            "${env:ProgramFiles(x86)}\Microsoft Visual Studio\*\*\VC\Redist\MSVC\*\$Arch\Microsoft.VC14*.CRT"
         ) | Sort-Object FullName | Select-Object -Last 1 -ExpandProperty FullName
-        if (-not $CrtDir) { throw 'No Visual C++ runtime (Microsoft.VC14*.CRT, x64) found: pass -CrtDir' }
+        if (-not $CrtDir) { throw "No Visual C++ runtime (Microsoft.VC14*.CRT, $Arch) found: pass -CrtDir" }
     }
     New-Item -ItemType Directory -Force $OutDir | Out-Null
     $OutDir = (Resolve-Path $OutDir).Path
     if ($Release -lt 0) {
         $maxExisting = 0
-        Get-ChildItem -Path $OutDir -File -Filter 'EcclesiaTube-v*-win*-x64.*' -ErrorAction SilentlyContinue | ForEach-Object {
+        Get-ChildItem -Path $OutDir -File -Filter "EcclesiaTube-v*-win*-$Arch.*" -ErrorAction SilentlyContinue | ForEach-Object {
             if ($_.Name -match '^EcclesiaTube-v\d{2}-\d{2}-\d{2}\.(\d+)-v') {
                 $n = [int]$Matches[1]
                 if ($n -gt $maxExisting) { $maxExisting = $n }
@@ -609,7 +621,7 @@ try {
         }
         $Release = $maxExisting + 1
     }
-    $name = "EcclesiaTube-v$Date.$Release-v$version-win-x64"
+    $name = "EcclesiaTube-v$Date.$Release-v$version-win-$Arch"
     $msi = Join-Path $OutDir "$name.msi"
     if ($Release -gt 0 -and (Test-Path -LiteralPath $msi)) {
         throw "Refusing to overwrite existing installer: $msi (pass a higher -Release number)"
@@ -625,7 +637,11 @@ $files = @(
     @{ Key = 'ecclesiatube.exe';     Component = 'App';   Name = 'ECCLES~1.EXE|ecclesiatube.exe';                     Path = $Exe }
     @{ Key = 'msvcp140.dll';         Component = 'App';   Name = 'msvcp140.dll';                                      Path = (Join-Path $CrtDir 'msvcp140.dll') }
     @{ Key = 'vcruntime140.dll';     Component = 'App';   Name = 'VCRUNT~1.DLL|vcruntime140.dll';                     Path = (Join-Path $CrtDir 'vcruntime140.dll') }
-    @{ Key = 'vcruntime140_1.dll';   Component = 'App';   Name = 'VCRUNT~2.DLL|vcruntime140_1.dll';                   Path = (Join-Path $CrtDir 'vcruntime140_1.dll') }
+)
+if ($is64Bit) {
+    $files += @{ Key = 'vcruntime140_1.dll'; Component = 'App'; Name = 'VCRUNT~2.DLL|vcruntime140_1.dll'; Path = (Join-Path $CrtDir 'vcruntime140_1.dll') }
+}
+$files += @(
     @{ Key = 'ecclesiatube-cli.exe'; Component = 'Cli';   Name = 'ETUBECLI.EXE|ecclesiatube-cli.exe';                 Path = $CliExe }
     @{ Key = 'ecclesiatube.ico';     Component = 'Icons'; Name = 'ETUBE~1.ICO|ecclesiatube.ico';                      Path = (Join-Path $winDir 'ecclesiatube.ico') }
     @{ Key = 'app_icon_01.ico';      Component = 'Icons'; Name = 'ICON01~1.ICO|app-icon-01-aluminum-sapphire.ico';    Path = (Join-Path $appIconsDir 'app-icon-01-aluminum-sapphire.ico') }
@@ -792,18 +808,18 @@ try {
     Add-Row Directory @('INSTALLDIR', 'UserPrograms', 'ETUBE~1|EcclesiaTube')
     Add-Row Directory @('BinDir', 'INSTALLDIR', 'bin')
     Add-Row Directory @('AppIconsDir', 'INSTALLDIR', 'APPICO~1|app_icons')
-    Add-Row Directory @('ProgramFiles64Folder', 'TARGETDIR', '.')
+    Add-Row Directory @($progFilesDir, 'TARGETDIR', '.')
     Add-Row Directory @('ProgramMenuFolder', 'TARGETDIR', '.')
     Add-Row Directory @('ProgramMenuAppDir', 'ProgramMenuFolder', 'ETUBE~1|Ecclesia Tube')
-    Add-Row Directory @('System64Folder', 'TARGETDIR', '.')
+    Add-Row Directory @($sysDir, 'TARGETDIR', '.')
 
     # --- Components, Features, Files, Media ---
-    # 4: registry KeyPath (dual-scope Root = -1); 256: 64-bit component.
-    Add-Row Component @('App',       $AppComponentId,      'INSTALLDIR',        260, $null,                     'AppInstalled')
-    Add-Row Component @('Cli',       $CliComponentId,      'BinDir',            260, $null,                     'CliInstalled')
-    Add-Row Component @('Icons',     $IconsComponentId,    'AppIconsDir',       260, $null,                     'IconsInstalled')
-    Add-Row Component @('StartMenu', $ShortcutComponentId, 'ProgramMenuAppDir', 260, $null,                     'ShortcutInstalled')
-    Add-Row Component @('Protocol',  $ProtocolComponentId, 'INSTALLDIR',        260, 'REGISTERPROTOCOL = "1"',  'ProtocolRegistered')
+    # 4: registry KeyPath (dual-scope Root = -1); +256 on 64-bit targets (x64/arm64).
+    Add-Row Component @('App',       $AppComponentId,      'INSTALLDIR',        $compAttrs, $null,                    'AppInstalled')
+    Add-Row Component @('Cli',       $CliComponentId,      'BinDir',            $compAttrs, $null,                    'CliInstalled')
+    Add-Row Component @('Icons',     $IconsComponentId,    'AppIconsDir',       $compAttrs, $null,                    'IconsInstalled')
+    Add-Row Component @('StartMenu', $ShortcutComponentId, 'ProgramMenuAppDir', $compAttrs, $null,                    'ShortcutInstalled')
+    Add-Row Component @('Protocol',  $ProtocolComponentId, 'INSTALLDIR',        $compAttrs, 'REGISTERPROTOCOL = "1"', 'ProtocolRegistered')
     Add-Row Feature @('Main', $null, 'Ecclesia Tube', 'Private, local-first desktop video client and CLI companion', 1, 1, 'INSTALLDIR', 0)
     foreach ($comp in @('App', 'Cli', 'Icons', 'StartMenu', 'Protocol')) {
         Add-Row FeatureComponents @('Main', $comp)
@@ -861,7 +877,7 @@ try {
     # Start Menu application shortcut + Uninstall shortcut
     Add-Row Shortcut @('StartMenuApp', 'ProgramMenuAppDir', 'ETUBE~1|Ecclesia Tube', 'StartMenu', '[#ecclesiatube.exe]',
         $null, 'Private, local-first desktop video client', $null, 'AppIcon.ico', 0, $null, 'INSTALLDIR')
-    Add-Row Shortcut @('StartMenuUninstall', 'ProgramMenuAppDir', 'UNINST~1|Uninstall Ecclesia Tube', 'StartMenu', '[System64Folder]msiexec.exe',
+    Add-Row Shortcut @('StartMenuUninstall', 'ProgramMenuAppDir', 'UNINST~1|Uninstall Ecclesia Tube', 'StartMenu', "[$sysDir]msiexec.exe",
         '/x [ProductCode]', 'Uninstall Ecclesia Tube', $null, 'AppIcon.ico', 0, $null, 'INSTALLDIR')
     Add-Row MsiShortcutProperty @('StartMenuAppUserModelID', 'StartMenuApp', 'System.AppUserModel.ID', $AppUserModelId)
 
@@ -871,16 +887,18 @@ try {
     Add-Row LaunchCondition @('NOT NEWERFOUND', 'A newer version of Ecclesia Tube is already installed.')
 
     # --- Custom Actions ---
+    $machinePrimaryDir = if ($is64Bit) { '[%ProgramW6432]\EcclesiaTube\' } else { "[$progFilesDir]EcclesiaTube\" }
     Add-Row CustomAction @('MarkCustomDir',          51, 'USERCUSTOMDIR', '1')
     Add-Row CustomAction @('InitUserDir',            51, 'USERINSTALLDIR', '[LocalAppDataFolder]Programs\EcclesiaTube\')
-    Add-Row CustomAction @('InitMachineDir',         51, 'MACHINEINSTALLDIR', '[%ProgramW6432]\EcclesiaTube\')
-    Add-Row CustomAction @('InitMachineDirFallback', 51, 'MACHINEINSTALLDIR', '[ProgramFiles64Folder]EcclesiaTube\')
+    Add-Row CustomAction @('InitMachineDir',         51, 'MACHINEINSTALLDIR', $machinePrimaryDir)
+    Add-Row CustomAction @('InitMachineDirFallback', 51, 'MACHINEINSTALLDIR', "[$progFilesDir]EcclesiaTube\")
     Add-Row CustomAction @('SyncScopeMachine',       51, 'INSTALLSCOPE', 'PerMachine')
     Add-Row CustomAction @('SetScopeSummaryUser',    51, 'SCOPESUMMARY', 'Current user only (no administrator privileges required)')
     Add-Row CustomAction @('SetScopeSummaryMachine', 51, 'SCOPESUMMARY', 'All users on this computer (requires administrator privileges)')
     Add-Row CustomAction @('SetInstallDirMachine',   35, 'INSTALLDIR', '[MACHINEINSTALLDIR]')
-    $stopRunningCmd = '"[System64Folder]conhost.exe" --headless "[System64Folder]cmd.exe" /d /c "tasklist /NH | findstr /I /B ecclesiatube.exe >nul && (taskkill /IM ecclesiatube.exe /T >nul 2>&1 & ping -n 2 127.0.0.1 >nul & taskkill /F /IM ecclesiatube.exe /T >nul 2>&1)"'
-    Add-Row CustomAction @('StopRunningApp', 98,  'System64Folder', $stopRunningCmd)
+    # Universal Windows 10 1703+ / LTSC 2019 / Windows 11 compatible process stop command (avoids Win10 1903+ conhost --headless flag).
+    $stopRunningCmd = "`"[$sysDir]cmd.exe`" /d /c `"tasklist /NH | findstr /I /B ecclesiatube.exe >nul && (taskkill /IM ecclesiatube.exe /T >nul 2>&1 & ping -n 2 127.0.0.1 >nul & taskkill /F /IM ecclesiatube.exe /T >nul 2>&1)`""
+    Add-Row CustomAction @('StopRunningApp', 98,  $sysDir, $stopRunningCmd)
     Add-Row CustomAction @('LaunchApp',      226, 'INSTALLDIR',     '"[INSTALLDIR]ecclesiatube.exe"')
 
     # --- Text Styles ---
@@ -1380,8 +1398,8 @@ try {
         3  = 'Ecclesia Tube'
         4  = 'EccleSoft Labs'
         5  = 'Installer'
-        6  = 'Ecclesia Tube - Dual-purpose per-user / per-machine Windows installer'
-        7  = 'x64;1033'
+        6  = "Ecclesia Tube - Dual-purpose per-user / per-machine Windows installer ($Arch)"
+        7  = $msiTemplate
         9  = "{$([guid]::NewGuid().ToString().ToUpper())}"
         12 = [datetime]::Now
         13 = [datetime]::Now

@@ -6,7 +6,9 @@ use ecclesia_tube_core::{DistractionSettings, IconColorMode, VideoSummary};
 use nsh_base::{SliderValue, button, input, progress, slider, switch, theme, tooltip};
 use nsh_core::prelude::*;
 
-use crate::ui::icons::{IconId, icon_svg, ui_icon, ui_icon_active, ui_icon_monochrome_state};
+use crate::ui::icons::{
+    IconId, icon_svg, ui_icon, ui_icon_active, ui_icon_monochrome_state_scaled,
+};
 use crate::ui::motion::{ICON_PRESS_SCALE, MOTION_FAST_MS, MOTION_INSTANT_MS, PRESS_SCALE};
 use crate::ui::theme::ThemePalette;
 
@@ -448,6 +450,29 @@ pub fn ui_borderless_icon_tooltip_button(
     palette_fn: impl Fn() -> ThemePalette + Copy + 'static,
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
+    let default_glyph = if on_dark_surface { 26.7 } else { 21.5 };
+    ui_borderless_icon_tooltip_button_scaled(
+        icon,
+        tooltip_label,
+        move || default_glyph,
+        active,
+        on_dark_surface,
+        palette_fn,
+        on_press,
+    )
+}
+
+/// Scaled variant of [`ui_borderless_icon_tooltip_button`] honoring a live `glyph_px_fn`
+/// (e.g. Watch Player HUD controls at `26.7 px`, minimum `25.0 px`).
+pub fn ui_borderless_icon_tooltip_button_scaled(
+    icon: IconId,
+    tooltip_label: impl IntoReactive<SharedString>,
+    glyph_px_fn: impl Fn() -> f32 + Copy + 'static,
+    active: impl Fn() -> bool + Copy + 'static,
+    on_dark_surface: bool,
+    palette_fn: impl Fn() -> ThemePalette + Copy + 'static,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
     let label_reactive = tooltip_label.into_reactive();
     let tip_reactive = label_reactive.clone();
     let inactive_token = if on_dark_surface {
@@ -491,8 +516,8 @@ pub fn ui_borderless_icon_tooltip_button(
                         }),
                 ),
         )
-        .w(px(30.0))
-        .h(px(28.0))
+        .w(move || Length::from(px((glyph_px_fn() + 8.0).max(30.0))))
+        .h(move || Length::from(px((glyph_px_fn() + 6.0).max(28.0))))
         .items_center()
         .justify_center()
         .rounded_md()
@@ -538,13 +563,104 @@ pub fn ui_borderless_icon_tooltip_button(
         })
         .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
         .disabled_style(|s| s.opacity(0.4))
-        .child(ui_icon_monochrome_state(
+        .child(ui_icon_monochrome_state_scaled(
             icon,
             active,
             palette_fn,
             active_token,
             inactive_token,
-            19.0,
+            glyph_px_fn,
+        ))
+}
+
+/// Renders a compact circular-hover monochrome icon button engineered for the frosted dark
+/// center Enhancement Pill inside the Cinema Modern Watch HUD, with tight vertical margins so
+/// showing or hiding the pill causes zero vertical row shift.
+pub fn ui_pill_hud_icon_button(
+    icon: IconId,
+    tooltip_label: impl IntoReactive<SharedString>,
+    glyph_px_fn: impl Fn() -> f32 + Copy + 'static,
+    active: impl Fn() -> bool + Copy + 'static,
+    palette_fn: impl Fn() -> ThemePalette + Copy + 'static,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
+    let label_reactive = tooltip_label.into_reactive();
+    let tip_reactive = label_reactive.clone();
+
+    button()
+        .accessibility_label(move || Some(label_reactive.get()))
+        .selected(active)
+        .on_press(on_press)
+        .tooltip(
+            tooltip()
+                .placement(Placement::Top)
+                .offset(Points(6.0))
+                .delay(120.0)
+                .px_2()
+                .py(px(3.0))
+                .rounded_md()
+                .bg(move || {
+                    theme()
+                        .color("hud-scrim")
+                        .unwrap_or_else(|| theme().foreground)
+                        .opacity(0.94)
+                })
+                .shadow_md()
+                .child(
+                    text(move || tip_reactive.get())
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(move || {
+                            theme()
+                                .color("hud-foreground")
+                                .unwrap_or_else(|| theme().background)
+                        }),
+                ),
+        )
+        .w(move || Length::from(px((glyph_px_fn() + 6.0).max(28.0))))
+        .h(move || Length::from(px((glyph_px_fn() + 6.0).max(28.0))))
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .bg(move || {
+            if active() {
+                theme().primary
+            } else {
+                AdaptiveColor::TRANSPARENT
+            }
+        })
+        .transition_colors()
+        .duration(MOTION_INSTANT_MS)
+        .hover(move |s| {
+            s.bg(move || {
+                if active() {
+                    theme()
+                        .color("primary-hover")
+                        .unwrap_or_else(|| theme().primary.opacity(0.9))
+                } else {
+                    theme()
+                        .color("hud-foreground")
+                        .unwrap_or_else(|| theme().primary_foreground)
+                        .opacity(0.18)
+                }
+            })
+        })
+        .active(move |s| {
+            if reduce_motion() {
+                s.opacity(0.82)
+            } else {
+                s.opacity(0.88).scale(ICON_PRESS_SCALE)
+            }
+        })
+        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
+        .disabled_style(|s| s.opacity(0.4))
+        .child(ui_icon_monochrome_state_scaled(
+            icon,
+            active,
+            palette_fn,
+            "hud-foreground",
+            "hud-foreground",
+            glyph_px_fn,
         ))
 }
 
@@ -611,8 +727,8 @@ pub fn ui_scaled_hud_icon_button(
         .accessibility_label(move || Some(label_reactive.get()))
         .selected(selected)
         .on_press(on_press)
-        .w(move || Length::from(px((glyph_px_fn() + 14.0).max(34.0))))
-        .h(move || Length::from(px((glyph_px_fn() + 14.0).max(34.0))))
+        .w(move || Length::from(px((glyph_px_fn() + 8.0).max(32.0))))
+        .h(move || Length::from(px((glyph_px_fn() + 6.0).max(32.0))))
         .items_center()
         .justify_center()
         .rounded(move || theme().radius)

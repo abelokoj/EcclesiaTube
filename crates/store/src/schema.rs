@@ -5,7 +5,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::StoreError;
 
 /// Current SQLite schema revision applied by [`crate::Store::open`].
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 /// Built-in superset profile identifier containing all subscriptions across every workspace.
 pub const ALL_CHANNELS_PROFILE_ID: &str = "all-channels";
@@ -47,6 +47,7 @@ CREATE TABLE IF NOT EXISTS subscriptions (
     channel_id TEXT NOT NULL,
     channel_name TEXT NOT NULL,
     avatar_url TEXT,
+    subscriber_count INTEGER,
     folder_id TEXT REFERENCES folders(id) ON DELETE SET NULL,
     rss_etag TEXT,
     subscribed_at_unix INTEGER NOT NULL,
@@ -361,6 +362,15 @@ pub(crate) fn configure_and_migrate(conn: &Connection) -> Result<(), StoreError>
         )?;
     }
 
+    if current < 5 {
+        ensure_subscriptions_v5_columns(conn)?;
+        conn.execute(
+            "INSERT OR IGNORE INTO schema_migrations (version, applied_at_unix)
+             VALUES (5, strftime('%s','now'))",
+            [],
+        )?;
+    }
+
     // Seed built-in immutable Online superset workspace, Local Media workspace, and protected playlists.
     conn.execute(
         "INSERT OR IGNORE INTO profiles (id, name, badge_color_hex, is_all_channels, workspace_kind, created_at_unix)
@@ -383,6 +393,16 @@ pub(crate) fn configure_and_migrate(conn: &Connection) -> Result<(), StoreError>
         params![WATCH_LATER_PLAYLIST_ID],
     )?;
 
+    Ok(())
+}
+
+fn ensure_subscriptions_v5_columns(conn: &Connection) -> Result<(), StoreError> {
+    if !table_has_column(conn, "subscriptions", "subscriber_count")? {
+        conn.execute(
+            "ALTER TABLE subscriptions ADD COLUMN subscriber_count INTEGER",
+            [],
+        )?;
+    }
     Ok(())
 }
 
