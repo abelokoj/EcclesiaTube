@@ -962,7 +962,7 @@ fn render_channel_tooltip(
     subscriber_count: Option<u64>,
     is_live: bool,
     hide_subscriber_counts: bool,
-) -> impl IntoElement {
+) -> nsh_base::TooltipElement {
     let subs_label = (!hide_subscriber_counts)
         .then_some(subscriber_count)
         .flatten()

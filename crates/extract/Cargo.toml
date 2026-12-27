@@ -24,5 +24,10 @@ thiserror.workspace = true
 tokio.workspace = true
 ureq.workspace = true
 
+# `rquickjs-sys 0.9` only ships pregenerated Windows bindings for x86_64; enable its built-in
+# `bindgen` feature on Windows ARM64 and 32-bit x86 so all Windows architectures build cleanly.
+[target.'cfg(all(windows, not(target_arch = "x86_64")))'.dependencies]
+rquickjs-sys = { version = "0.9", features = ["bindgen"] }
+
 [dev-dependencies]
 tempfile.workspace = true

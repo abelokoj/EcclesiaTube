@@ -77,6 +77,42 @@ jobs:
           rustup toolchain install
           rustup target add ${{ matrix.target }}
 
+      - name: Ensure LLVM libclang for Windows non-x64 bindgen
+        if: matrix.arch != 'x64'
+        shell: powershell
+        run: |
+          $isArmHost = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq [System.Runtime.InteropServices.Architecture]::Arm64
+          $candidates = if ($isArmHost) {
+            @(
+              "C:\Program Files\Microsoft Visual Studio\*\*\VC\Tools\Llvm\ARM64\bin",
+              "C:\Program Files\LLVM\bin"
+            )
+          } else {
+            @(
+              "C:\Program Files\LLVM\bin",
+              "C:\Program Files\Microsoft Visual Studio\*\*\VC\Tools\Llvm\x64\bin"
+            )
+          }
+          $libclangDir = $null
+          foreach ($pattern in $candidates) {
+            $hit = Get-ChildItem -Path $pattern -Filter "libclang.dll" -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($hit) { $libclangDir = $hit.DirectoryName; break }
+          }
+          if (-not $libclangDir) {
+            if (Get-Command winget -ErrorAction SilentlyContinue) {
+              winget install -e --id LLVM.LLVM --silent --accept-package-agreements --accept-source-agreements
+            } elseif (Get-Command choco -ErrorAction SilentlyContinue) {
+              choco install llvm -y --no-progress
+            }
+            foreach ($pattern in $candidates) {
+              $hit = Get-ChildItem -Path $pattern -Filter "libclang.dll" -ErrorAction SilentlyContinue | Select-Object -First 1
+              if ($hit) { $libclangDir = $hit.DirectoryName; break }
+            }
+          }
+          if (-not $libclangDir) { throw "libclang.dll not found for bindgen on host" }
+          Write-Host "Using LIBCLANG_PATH=$libclangDir"
+          "LIBCLANG_PATH=$libclangDir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
       - uses: Swatinem/rust-cache@v2
         with:
           key: windows-${{ matrix.arch }}-release

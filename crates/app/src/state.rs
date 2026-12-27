@@ -3333,7 +3333,7 @@ impl AppStore {
             && !matches!(self.current_route_untracked(), AppRoute::Watch(_))
             && let Some(engine) = self.mpv_engine_arc()
         {
-            let _ = engine.set_paused(true);
+            let _ = engine.pause();
             self.playback.update(|p| p.state = PlaybackState::Paused);
             self.sync_sleep_inhibitor();
         }
