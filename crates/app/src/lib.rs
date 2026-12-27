@@ -452,8 +452,13 @@ mod tests {
         assert!(watch.shows("10-Band Parametric Equalizer"));
         assert!(watch.shows("Peak Limiter (-0.5 dBTP)"));
         assert!(watch.shows("Lights On (Esc)"));
+        // Verify the centered responsive HUD tools pill opens Capture Screenshot even at compact stage width
+        if watch.shows("Tools (9)") {
+            watch.press("label:Toggle enhancement tools drawer")?;
+        }
         watch.wait_for("label:Capture Screenshot")?;
         watch.wait_for("label:Fullscreen (F)")?;
+        watch.wait_for("label:HUD Pinned (click to auto-hide like taskbar)")?;
         assert!(!watch.shows("Return to Watch video stage"));
 
         let mut fs_watch = Headless::start(desktop_config(Root::of::<TestFullscreenWatchApp>()))

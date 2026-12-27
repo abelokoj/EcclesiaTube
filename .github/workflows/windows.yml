@@ -1,6 +1,7 @@
-# Windows multi-architecture build (x64 AMD64/Intel64, arm64 Snapdragon/ARM, x86 32-bit),
+# Windows multi-architecture build (x64 AMD64/Intel64 and arm64 Snapdragon/ARM),
 # formatting, locale/forensic audits, clippy, tests, and Dual-Scope MSI 5.0 + Inno Setup 6 installers
 # targeting Windows 10 1703+ (including 1809 LTSC 2019), Windows Server 2019-2025, and Windows 11.
+# (32-bit i686 is excluded because upstream nsh-platform-windows 0.11 is 64-bit only.)
 name: windows
 
 on:
@@ -44,14 +45,6 @@ jobs:
       target: aarch64-pc-windows-msvc
       test: true
 
-  x86:
-    uses: ./.github/workflows/build.yml
-    with:
-      name: windows-x86
-      runner: windows-latest
-      target: i686-pc-windows-msvc
-      test: true
-
   installers:
     name: release installers (windows-${{ matrix.arch }})
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
@@ -65,9 +58,6 @@ jobs:
           - arch: arm64
             target: aarch64-pc-windows-msvc
             runner: windows-11-arm
-          - arch: x86
-            target: i686-pc-windows-msvc
-            runner: windows-latest
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v5
