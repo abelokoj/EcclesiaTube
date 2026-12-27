@@ -1570,7 +1570,7 @@ impl MpvBackend {
             .as_deref()
             .map(str::trim)
             .filter(|f| !f.is_empty())
-            .unwrap_or_else(default_mpv_subtitle_font);
+            .unwrap_or(default_mpv_subtitle_font());
         let font_size = style.font_size.clamp(16, 96);
         let scale = scale_percent.clamp(50, 300);
         let text_color = format_mpv_argb_hex(&style.text_color_hex, style.text_opacity);

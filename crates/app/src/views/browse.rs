@@ -2561,7 +2561,7 @@ fn render_cinema_modern_video_card(
                                 .gap_2()
                                 .child((!hide_uploader).then(|| {
                                     button()
-                                        .max_w_full()
+                                        .max_w(relative(1.0))
                                         .min_w(px(0.0))
                                         .overflow_hidden()
                                         .on_press(move || {
