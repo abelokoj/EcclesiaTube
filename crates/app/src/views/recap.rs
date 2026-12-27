@@ -136,7 +136,9 @@ pub(crate) fn recap_view(store: AppStore) -> impl IntoElement {
     scroll().flex_1().child(
         view()
             .w_full()
-            .p_5()
+            .px_5()
+            .pt_2()
+            .pb_5()
             .gap_5()
             // 1. Top Control Bar: Title, Privacy Badge, Period Switcher Pills, and Actions
             .child(render_top_control_bar(store, palette_fn, icon_mode_fn))

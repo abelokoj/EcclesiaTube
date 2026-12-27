@@ -61,7 +61,7 @@ pub(crate) fn title_bar(store: AppStore) -> impl IntoElement {
 
     view()
         .w_full()
-        .h(px(40.0))
+        .h(px(36.0))
         .flex_row()
         .items_center()
         .gap_2()
@@ -672,22 +672,30 @@ pub(crate) fn title_bar_popovers(store: AppStore) -> impl IntoElement {
                 overlay().child(
                     view()
                         .absolute()
-                        .top(px(44.0))
+                        .top(px(40.0))
                         .left(px(12.0))
                         .w(px(304.0))
                         .rounded_lg()
+                        .overflow_hidden()
                         .border_1()
                         .border_color(move || theme().border)
                         .bg(move || theme().popover)
-                        .p_3()
-                        .gap_2()
                         .child(
                             view()
+                                .w_full()
+                                .px_3()
+                                .pt_3()
+                                .pb_2()
                                 .flex_row()
                                 .items_center()
                                 .justify_between()
+                                .gap_2()
                                 .child(
                                     text(move || store.tr("profiles.title"))
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .truncate()
+                                        .number_of_lines(1u32)
                                         .text_sm()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(move || theme().popover_foreground),
@@ -707,80 +715,91 @@ pub(crate) fn title_bar_popovers(store: AppStore) -> impl IntoElement {
                                         )),
                                 ),
                         )
-                        .child(each(
-                            move || store.profiles.get(),
-                            |p| p.id.as_str().to_owned(),
-                            move |prof_sig, _| {
-                                let pid = prof_sig.with_untracked(|p| p.id.clone());
-                                let is_cur = computed(move || store.active_profile_id.get() == pid);
-                                button()
-                                    .on_press(move || {
-                                        let id = prof_sig.with_untracked(|p| p.id.clone());
-                                        store.switch_profile(id);
-                                        store.profile_menu_open.set(false);
-                                    })
-                                    .flex_row()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_2()
-                                    .w_full()
-                                    .px_2()
-                                    .py_2()
-                                    .rounded(move || theme().radius)
-                                    .bg(move || {
-                                        if is_cur.get() {
-                                            theme().accent
-                                        } else {
-                                            AdaptiveColor::TRANSPARENT
-                                        }
-                                    })
-                                    .hover(|s| s.bg(move || theme().accent))
-                                    .child(
-                                        view()
-                                            .flex_1()
-                                            .min_w(px(0.0))
+                        .child(ui_separator())
+                        .child(
+                            scroll().w_full().max_h(px(280.0)).child(
+                                view().w_full().pl_3().pr(px(16.0)).py_2().gap_1().child(each(
+                                    move || store.profiles.get(),
+                                    |p| p.id.as_str().to_owned(),
+                                    move |prof_sig, _| {
+                                        let pid = prof_sig.with_untracked(|p| p.id.clone());
+                                        let is_cur =
+                                            computed(move || store.active_profile_id.get() == pid);
+                                        button()
+                                            .on_press(move || {
+                                                let id = prof_sig.with_untracked(|p| p.id.clone());
+                                                store.switch_profile(id);
+                                                store.profile_menu_open.set(false);
+                                            })
                                             .flex_row()
                                             .items_center()
+                                            .justify_between()
                                             .gap_2()
-                                            .child(view().w(px(8.0)).h(px(8.0)).rounded_full().bg(
-                                                move || {
-                                                    let hex = prof_sig
-                                                        .with(|p| p.badge_color_hex.clone());
-                                                    adaptive_color_from_hex(&hex, 1.0)
-                                                },
-                                            ))
-                                            .child(
-                                                text(move || {
-                                                    SharedString::from(prof_sig.get().name)
-                                                })
-                                                .flex_1()
-                                                .min_w(px(0.0))
-                                                .text_sm()
-                                                .number_of_lines(1u32)
-                                                .text_color(move || theme().popover_foreground),
-                                            ),
-                                    )
-                                    .child(
-                                        view()
-                                            .flex_row()
-                                            .items_center()
-                                            .gap_1()
-                                            .child(dynamic(move || {
-                                                if prof_sig.with(|p| p.is_local_media()) {
-                                                    ui_badge("Local", BadgeTone::Success)
-                                                        .into_element()
+                                            .w_full()
+                                            .px_2()
+                                            .py_2()
+                                            .rounded(move || theme().radius)
+                                            .bg(move || {
+                                                if is_cur.get() {
+                                                    theme().accent
                                                 } else {
-                                                    ui_badge("Online", BadgeTone::Neutral)
-                                                        .into_element()
+                                                    AdaptiveColor::TRANSPARENT
                                                 }
-                                            }))
-                                            .child(when(
-                                                move || is_cur.get(),
-                                                || ui_badge("Active", BadgeTone::Primary),
-                                            )),
-                                    )
-                            },
-                        ))
+                                            })
+                                            .hover(|s| s.bg(move || theme().accent))
+                                            .child(
+                                                view()
+                                                    .flex_1()
+                                                    .min_w(px(0.0))
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .gap_2()
+                                                    .child(
+                                                        view().w(px(8.0)).h(px(8.0)).rounded_full().bg(
+                                                            move || {
+                                                                let hex = prof_sig.with(|p| {
+                                                                    p.badge_color_hex.clone()
+                                                                });
+                                                                adaptive_color_from_hex(&hex, 1.0)
+                                                            },
+                                                        ),
+                                                    )
+                                                    .child(
+                                                        text(move || {
+                                                            SharedString::from(prof_sig.get().name)
+                                                        })
+                                                        .flex_1()
+                                                        .min_w(px(0.0))
+                                                        .text_sm()
+                                                        .number_of_lines(1u32)
+                                                        .text_color(move || {
+                                                            theme().popover_foreground
+                                                        }),
+                                                    ),
+                                            )
+                                            .child(
+                                                view()
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .gap_1()
+                                                    .child(dynamic(move || {
+                                                        if prof_sig.with(|p| p.is_local_media()) {
+                                                            ui_badge("Local", BadgeTone::Success)
+                                                                .into_element()
+                                                        } else {
+                                                            ui_badge("Online", BadgeTone::Neutral)
+                                                                .into_element()
+                                                        }
+                                                    }))
+                                                    .child(when(
+                                                        move || is_cur.get(),
+                                                        || ui_badge("Active", BadgeTone::Primary),
+                                                    )),
+                                            )
+                                    },
+                                )),
+                            ),
+                        )
                         .child(when(
                             move || {
                                 !store.settings.with(|s| s.parental.lock_profile_management)
@@ -788,88 +807,100 @@ pub(crate) fn title_bar_popovers(store: AppStore) -> impl IntoElement {
                             },
                             move || {
                                 view()
-                                    .gap_2()
+                                    .w_full()
                                     .child(ui_separator())
                                     .child(
                                         view()
-                                            .flex_row()
-                                            .items_center()
-                                            .justify_between()
+                                            .w_full()
+                                            .p_3()
                                             .gap_2()
                                             .child(
-                                                text("New workspace")
-                                                    .text_xs()
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(move || theme().muted_foreground),
+                                                view()
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .justify_between()
+                                                    .gap_2()
+                                                    .child(
+                                                        text("New workspace")
+                                                            .text_xs()
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(move || {
+                                                                theme().muted_foreground
+                                                            }),
+                                                    )
+                                                    .child(
+                                                        view()
+                                                            .flex_row()
+                                                            .items_center()
+                                                            .gap_1()
+                                                            .child(ui_pill_toggle(
+                                                                "Online",
+                                                                move || {
+                                                                    if store.new_profile_kind.get()
+                                                                        == WorkspaceKind::Online
+                                                                    {
+                                                                        PillState::Selected
+                                                                    } else {
+                                                                        PillState::Inactive
+                                                                    }
+                                                                },
+                                                                move || {
+                                                                    store
+                                                                        .new_profile_kind
+                                                                        .set(WorkspaceKind::Online);
+                                                                },
+                                                            ))
+                                                            .child(ui_pill_toggle(
+                                                                "Local",
+                                                                move || {
+                                                                    if store.new_profile_kind.get()
+                                                                        == WorkspaceKind::LocalMedia
+                                                                    {
+                                                                        PillState::Selected
+                                                                    } else {
+                                                                        PillState::Inactive
+                                                                    }
+                                                                },
+                                                                move || {
+                                                                    store.new_profile_kind.set(
+                                                                        WorkspaceKind::LocalMedia,
+                                                                    );
+                                                                },
+                                                            )),
+                                                    ),
                                             )
                                             .child(
                                                 view()
                                                     .flex_row()
                                                     .items_center()
-                                                    .gap_1()
-                                                    .child(ui_pill_toggle(
-                                                        "Online",
+                                                    .gap_2()
+                                                    .child(
+                                                        ui_input(
+                                                            store.new_profile_name,
+                                                            "New workspace profile...".to_owned(),
+                                                            move |_| {
+                                                                store.create_workspace_with_kind(
+                                                                    store
+                                                                        .new_profile_kind
+                                                                        .get_untracked(),
+                                                                );
+                                                            },
+                                                        )
+                                                        .flex_1(),
+                                                    )
+                                                    .child(ui_button(
+                                                        "Add",
+                                                        ButtonVariant::Primary,
+                                                        ControlSize::Sm,
                                                         move || {
-                                                            if store.new_profile_kind.get()
-                                                                == WorkspaceKind::Online
-                                                            {
-                                                                PillState::Selected
-                                                            } else {
-                                                                PillState::Inactive
-                                                            }
-                                                        },
-                                                        move || {
-                                                            store
-                                                                .new_profile_kind
-                                                                .set(WorkspaceKind::Online);
-                                                        },
-                                                    ))
-                                                    .child(ui_pill_toggle(
-                                                        "Local",
-                                                        move || {
-                                                            if store.new_profile_kind.get()
-                                                                == WorkspaceKind::LocalMedia
-                                                            {
-                                                                PillState::Selected
-                                                            } else {
-                                                                PillState::Inactive
-                                                            }
-                                                        },
-                                                        move || {
-                                                            store
-                                                                .new_profile_kind
-                                                                .set(WorkspaceKind::LocalMedia);
+                                                            store.create_workspace_with_kind(
+                                                                store
+                                                                    .new_profile_kind
+                                                                    .get_untracked(),
+                                                            );
                                                         },
                                                     )),
                                             ),
-                                    )
-                                    .child(
-                                        view()
-                                            .flex_row()
-                                            .items_center()
-                                            .gap_2()
-                                            .child(
-                                                ui_input(
-                                                    store.new_profile_name,
-                                                    "New workspace profile...".to_owned(),
-                                                    move |_| {
-                                                        store.create_workspace_with_kind(
-                                                            store.new_profile_kind.get_untracked(),
-                                                        );
-                                                    },
-                                                )
-                                                .flex_1(),
-                                            )
-                                            .child(ui_button(
-                                                "Add",
-                                                ButtonVariant::Primary,
-                                                ControlSize::Sm,
-                                                move || {
-                                                    store.create_workspace_with_kind(
-                                                        store.new_profile_kind.get_untracked(),
-                                                    );
-                                                },
-                                            )),
                                     )
                             },
                         )),
@@ -883,20 +914,24 @@ pub(crate) fn title_bar_popovers(store: AppStore) -> impl IntoElement {
                 overlay().child(
                     view()
                         .absolute()
-                        .top(px(44.0))
+                        .top(px(40.0))
                         .right(px(16.0))
                         .w(px(300.0))
                         .rounded_lg()
+                        .overflow_hidden()
                         .border_1()
                         .border_color(move || theme().border)
                         .bg(move || theme().popover)
-                        .p_3()
-                        .gap_2()
                         .child(
                             view()
+                                .w_full()
+                                .px_3()
+                                .pt_3()
+                                .pb_2()
                                 .flex_row()
                                 .items_center()
                                 .justify_between()
+                                .gap_2()
                                 .child(
                                     text(move || {
                                         let count = store.tabs.with(Vec::len).to_string();
@@ -905,6 +940,10 @@ pub(crate) fn title_bar_popovers(store: AppStore) -> impl IntoElement {
                                             &[("count", count.as_str())],
                                         )
                                     })
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .truncate()
+                                    .number_of_lines(1u32)
                                     .text_sm()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(move || theme().popover_foreground),
@@ -924,90 +963,106 @@ pub(crate) fn title_bar_popovers(store: AppStore) -> impl IntoElement {
                                         )),
                                 ),
                         )
-                        .child(each(
-                            move || store.tabs.get(),
-                            |t: &WorkspaceTab| t.id.as_str().to_owned(),
-                            move |tab_sig, _| {
-                                view()
-                                    .flex_row()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_2()
-                                    .px_2()
-                                    .py_1()
-                                    .rounded(move || theme().radius)
-                                    .hover(|s| s.bg(move || theme().accent))
-                                    .child(
-                                        button()
-                                            .flex_1()
-                                            .on_press(move || {
-                                                let id = tab_sig.with_untracked(|t| t.id.clone());
-                                                store.active_tab_id.set(id);
-                                                store.tab_list_open.set(false);
-                                            })
+                        .child(ui_separator())
+                        .child(
+                            scroll().w_full().max_h(px(320.0)).child(
+                                view().w_full().pl_3().pr(px(16.0)).py_2().gap_1().child(each(
+                                    move || store.tabs.get(),
+                                    |t: &WorkspaceTab| t.id.as_str().to_owned(),
+                                    move |tab_sig, _| {
+                                        view()
+                                            .flex_row()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_2()
+                                            .px_2()
+                                            .py_1()
+                                            .rounded(move || theme().radius)
+                                            .hover(|s| s.bg(move || theme().accent))
                                             .child(
-                                                text(move || {
-                                                    SharedString::from(tab_sig.get().title)
-                                                })
-                                                .text_sm()
-                                                .number_of_lines(1u32)
-                                                .text_color(move || theme().popover_foreground),
-                                            ),
-                                    )
-                                    .child(
-                                        button()
-                                            .on_press(move || {
-                                                let id = tab_sig.with_untracked(|t| t.id.clone());
-                                                store.toggle_pin_tab(&id);
-                                            })
-                                            .flex_shrink_0()
-                                            .px_1()
-                                            .rounded_sm()
-                                            .hover(|s| s.bg(move || theme().muted))
+                                                button()
+                                                    .flex_1()
+                                                    .min_w(px(0.0))
+                                                    .on_press(move || {
+                                                        let id =
+                                                            tab_sig.with_untracked(|t| t.id.clone());
+                                                        store.active_tab_id.set(id);
+                                                        store.tab_list_open.set(false);
+                                                    })
+                                                    .child(
+                                                        text(move || {
+                                                            SharedString::from(tab_sig.get().title)
+                                                        })
+                                                        .w_full()
+                                                        .truncate()
+                                                        .text_sm()
+                                                        .number_of_lines(1u32)
+                                                        .text_color(move || {
+                                                            theme().popover_foreground
+                                                        }),
+                                                    ),
+                                            )
                                             .child(
-                                                text(move || {
-                                                    if tab_sig.with(|t| t.pinned) {
-                                                        "Unpin"
-                                                    } else {
-                                                        "Pin"
-                                                    }
-                                                })
-                                                .text_xs()
-                                                .text_color(move || theme().muted_foreground),
-                                            ),
-                                    )
-                                    .child(when(
-                                        move || !tab_sig.with(|t| t.pinned),
-                                        move || {
-                                            button()
-                                                .accessibility_label(move || {
-                                                    Some(store.tr("tabs.close_tab"))
-                                                })
-                                                .on_press(move || {
-                                                    let id =
-                                                        tab_sig.with_untracked(|t| t.id.clone());
-                                                    store.close_tab(&id);
-                                                })
-                                                .flex_shrink_0()
-                                                .w(px(22.0))
-                                                .h(px(22.0))
-                                                .items_center()
-                                                .justify_center()
-                                                .rounded_full()
-                                                .hover(|s| s.bg(move || theme().muted))
-                                                .child(icon_svg(
-                                                    IconId::CloseSmall,
-                                                    palette_fn,
-                                                    "muted-foreground",
-                                                    13.0,
-                                                ))
-                                        },
-                                    ))
-                            },
-                        ))
+                                                button()
+                                                    .on_press(move || {
+                                                        let id =
+                                                            tab_sig.with_untracked(|t| t.id.clone());
+                                                        store.toggle_pin_tab(&id);
+                                                    })
+                                                    .flex_shrink_0()
+                                                    .px_1()
+                                                    .rounded_sm()
+                                                    .hover(|s| s.bg(move || theme().muted))
+                                                    .child(
+                                                        text(move || {
+                                                            if tab_sig.with(|t| t.pinned) {
+                                                                "Unpin"
+                                                            } else {
+                                                                "Pin"
+                                                            }
+                                                        })
+                                                        .text_xs()
+                                                        .text_color(move || {
+                                                            theme().muted_foreground
+                                                        }),
+                                                    ),
+                                            )
+                                            .child(when(
+                                                move || !tab_sig.with(|t| t.pinned),
+                                                move || {
+                                                    button()
+                                                        .accessibility_label(move || {
+                                                            Some(store.tr("tabs.close_tab"))
+                                                        })
+                                                        .on_press(move || {
+                                                            let id = tab_sig
+                                                                .with_untracked(|t| t.id.clone());
+                                                            store.close_tab(&id);
+                                                        })
+                                                        .flex_shrink_0()
+                                                        .w(px(22.0))
+                                                        .h(px(22.0))
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .rounded_full()
+                                                        .hover(|s| s.bg(move || theme().muted))
+                                                        .child(icon_svg(
+                                                            IconId::CloseSmall,
+                                                            palette_fn,
+                                                            "muted-foreground",
+                                                            13.0,
+                                                        ))
+                                                },
+                                            ))
+                                    },
+                                )),
+                            ),
+                        )
                         .child(ui_separator())
                         .child(
                             view()
+                                .w_full()
+                                .p_3()
                                 .flex_row()
                                 .flex_wrap()
                                 .items_center()

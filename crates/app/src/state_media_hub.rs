@@ -807,6 +807,7 @@ impl AppStore {
             let font = s.player.subtitle_style.font_family.clone();
             let mut next = preset.to_settings();
             next.font_family = font;
+            s.player.caption_background_opacity = next.background_opacity;
             s.player.subtitle_style = next;
         });
         self.show_osd(format!("Subtitle Style: {}", preset.display_name()));
@@ -820,11 +821,27 @@ impl AppStore {
         });
     }
 
+    /// Updates subtitle background box opacity (`0..=100%`), automatically enabling `BackgroundBox`
+    /// when raising opacity above `0%` from `OutlineAndShadow` so the box appears immediately.
+    pub(crate) fn set_subtitle_background_opacity(&self, opacity_pct: u8) {
+        let pct = opacity_pct.min(100);
+        self.update_settings(|s| {
+            let st = &mut s.player.subtitle_style;
+            st.background_opacity = pct;
+            if pct > 0 && matches!(st.border_style, SubtitleBorderStyle::OutlineAndShadow) {
+                st.border_style = SubtitleBorderStyle::BackgroundBox;
+            }
+            st.preset = SubtitleStylePreset::Custom;
+            s.player.caption_background_opacity = pct;
+        });
+    }
+
     /// Resets Subtitle Studio back to crisp cinema defaults.
     pub(crate) fn reset_subtitle_style(&self) {
         self.update_settings(|s| {
             s.player.subtitle_style = SubtitleStyleSettings::default();
             s.player.caption_font_scale_percent = 100;
+            s.player.caption_background_opacity = 0;
             s.player.subtitle_delay_ms = 0;
         });
         self.show_osd("Subtitle Style Reset");
@@ -832,13 +849,21 @@ impl AppStore {
 
     /// Sets Subtitle Studio border style (`OutlineAndShadow`, `OpaqueBox`, `BackgroundBox`).
     pub(crate) fn set_subtitle_border_style(&self, border_style: SubtitleBorderStyle) {
-        self.update_subtitle_style(|st| {
+        self.update_settings(|s| {
+            let st = &mut s.player.subtitle_style;
             st.border_style = border_style;
-            if !matches!(border_style, SubtitleBorderStyle::OutlineAndShadow)
-                && st.background_opacity == 0
-            {
-                st.background_opacity = 78;
+            match border_style {
+                SubtitleBorderStyle::OutlineAndShadow => {
+                    st.background_opacity = 0;
+                }
+                SubtitleBorderStyle::OpaqueBox | SubtitleBorderStyle::BackgroundBox => {
+                    if st.background_opacity == 0 {
+                        st.background_opacity = 78;
+                    }
+                }
             }
+            st.preset = SubtitleStylePreset::Custom;
+            s.player.caption_background_opacity = st.background_opacity;
         });
     }
 

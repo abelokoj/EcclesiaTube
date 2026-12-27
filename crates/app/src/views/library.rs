@@ -33,8 +33,10 @@ pub(crate) fn queue_view(store: AppStore) -> impl IntoElement {
 
     scroll().flex_1().child(
         view()
-            .p_5()
-            .gap_4()
+            .px_5()
+            .pt_2()
+            .pb_5()
+            .gap_3()
             .child(
                 view()
                     .flex_row()
@@ -222,8 +224,10 @@ pub(crate) fn playlists_view(store: AppStore) -> impl IntoElement {
 
     scroll().flex_1().child(
         view()
-            .p_5()
-            .gap_4()
+            .px_5()
+            .pt_2()
+            .pb_5()
+            .gap_3()
             .child(ui_section_header(
                 move || store.tr("nav.playlists"),
                 Some(SharedString::from(
@@ -1101,7 +1105,7 @@ pub(crate) fn remote_playlist_view(store: AppStore) -> impl IntoElement {
 
     scroll()
         .flex_1()
-        .child(view().p_5().gap_4().child(dynamic(move || {
+        .child(view().px_5().pt_2().pb_5().gap_3().child(dynamic(move || {
             let layout_style = store.ui_layout_style();
             let is_modern = layout_style == UiLayoutStyle::CinemaModern;
             let distraction = store.settings.with(|s| s.distraction.clone());
@@ -1444,8 +1448,10 @@ pub(crate) fn history_view(store: AppStore) -> impl IntoElement {
 
     scroll().flex_1().child(
         view()
-            .p_5()
-            .gap_4()
+            .px_5()
+            .pt_2()
+            .pb_5()
+            .gap_3()
             .child(
                 view()
                     .flex_row()
@@ -1814,8 +1820,10 @@ pub(crate) fn downloads_view(store: AppStore, offline_only: bool) -> impl IntoEl
 
     scroll().flex_1().child(
         view()
-            .p_5()
-            .gap_4()
+            .px_5()
+            .pt_2()
+            .pb_5()
+            .gap_3()
             .child(
                 view()
                     .flex_row()

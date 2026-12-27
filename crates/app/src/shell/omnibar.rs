@@ -122,9 +122,9 @@ fn render_cinema_modern_omnibar_row(
 
     view()
         .w_full()
-        .min_h(px(54.0))
+        .min_h(px(40.0))
         .px_3()
-        .py(px(6.0))
+        .py(px(3.0))
         .flex_row()
         .items_center()
         .gap_3()
@@ -191,7 +191,7 @@ fn render_cinema_modern_omnibar_row(
                             .child(
                                 view()
                                     .flex_1()
-                                    .h(px(38.0))
+                                    .h(px(32.0))
                                     .flex_row()
                                     .items_center()
                                     .rounded_full()
@@ -298,9 +298,9 @@ fn render_classic_omnibar_row(
 
     view()
         .w_full()
-        .min_h(px(48.0))
+        .min_h(px(40.0))
         .px_3()
-        .py_1()
+        .py(px(3.0))
         .flex_row()
         .items_center()
         .gap_2()

@@ -19,6 +19,8 @@ use crate::ui::icons::IconTone;
 
 const STUDIO_LIGHT_TOML: &str = include_str!("../../../../app/themes/studio-light.toml");
 const CINEMA_DARK_TOML: &str = include_str!("../../../../app/themes/cinema-dark.toml");
+const QUIET_LIGHT_TOML: &str = include_str!("../../../../app/themes/quiet-light.toml");
+const QUIET_DARK_TOML: &str = include_str!("../../../../app/themes/quiet-dark.toml");
 const OLED_BLACK_TOML: &str = include_str!("../../../../app/themes/oled-black.toml");
 const WARM_PAPER_TOML: &str = include_str!("../../../../app/themes/warm-paper.toml");
 const MIDNIGHT_SLATE_TOML: &str = include_str!("../../../../app/themes/midnight-slate.toml");
@@ -186,6 +188,8 @@ fn raw_toml_for(family: ThemeFamily) -> &'static str {
     match family {
         ThemeFamily::StudioLight => STUDIO_LIGHT_TOML,
         ThemeFamily::CinemaDark => CINEMA_DARK_TOML,
+        ThemeFamily::QuietLight => QUIET_LIGHT_TOML,
+        ThemeFamily::QuietDark => QUIET_DARK_TOML,
         ThemeFamily::OledBlack => OLED_BLACK_TOML,
         ThemeFamily::WarmPaper => WARM_PAPER_TOML,
         ThemeFamily::MidnightSlate => MIDNIGHT_SLATE_TOML,
@@ -200,6 +204,8 @@ fn all_definitions() -> &'static [(ThemeFamily, ThemeDefinition)] {
         let families = [
             ThemeFamily::StudioLight,
             ThemeFamily::CinemaDark,
+            ThemeFamily::QuietLight,
+            ThemeFamily::QuietDark,
             ThemeFamily::OledBlack,
             ThemeFamily::WarmPaper,
             ThemeFamily::MidnightSlate,
@@ -270,6 +276,13 @@ pub fn effective_family(mode: ThemeMode, family: ThemeFamily, system_is_dark: bo
                     ThemeFamily::HighContrastLight
                 }
             }
+            ThemeFamily::QuietLight | ThemeFamily::QuietDark => {
+                if system_is_dark {
+                    ThemeFamily::QuietDark
+                } else {
+                    ThemeFamily::QuietLight
+                }
+            }
             ThemeFamily::StudioLight | ThemeFamily::WarmPaper if system_is_dark => {
                 ThemeFamily::CinemaDark
             }
@@ -281,15 +294,20 @@ pub fn effective_family(mode: ThemeMode, family: ThemeFamily, system_is_dark: bo
             other => other,
         },
         ThemeMode::Light => match family {
-            ThemeFamily::WarmPaper | ThemeFamily::HighContrastLight => family,
+            ThemeFamily::QuietLight | ThemeFamily::WarmPaper | ThemeFamily::HighContrastLight => {
+                family
+            }
+            ThemeFamily::QuietDark => ThemeFamily::QuietLight,
             ThemeFamily::HighContrastDark => ThemeFamily::HighContrastLight,
             _ => ThemeFamily::StudioLight,
         },
         ThemeMode::Dark => match family {
             ThemeFamily::CinemaDark
+            | ThemeFamily::QuietDark
             | ThemeFamily::OledBlack
             | ThemeFamily::MidnightSlate
             | ThemeFamily::HighContrastDark => family,
+            ThemeFamily::QuietLight => ThemeFamily::QuietDark,
             ThemeFamily::HighContrastLight => ThemeFamily::HighContrastDark,
             _ => ThemeFamily::CinemaDark,
         },
@@ -490,6 +508,8 @@ mod tests {
         let families = [
             ThemeFamily::StudioLight,
             ThemeFamily::CinemaDark,
+            ThemeFamily::QuietLight,
+            ThemeFamily::QuietDark,
             ThemeFamily::OledBlack,
             ThemeFamily::WarmPaper,
             ThemeFamily::MidnightSlate,

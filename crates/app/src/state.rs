@@ -2502,9 +2502,32 @@ impl AppStore {
     /// Toggles captions visibility both in UI state and in the active native `libmpv` engine.
     pub(crate) fn toggle_captions(&self) {
         let next = !self.captions_enabled.get_untracked();
+        if next && self.active_caption_lang.with_untracked(Option::is_none) {
+            let preferred_lang = self
+                .settings
+                .with_untracked(|s| s.player.default_caption_language.clone());
+            let auto_lang = self.watch_manifest.with_untracked(|opt| {
+                opt.as_ref().and_then(|m| {
+                    preferred_lang
+                        .as_deref()
+                        .and_then(|pref| {
+                            m.captions
+                                .iter()
+                                .find(|c| c.language_code.eq_ignore_ascii_case(pref))
+                                .map(|c| c.language_code.clone())
+                        })
+                        .or_else(|| m.captions.first().map(|c| c.language_code.clone()))
+                })
+            });
+            if let Some(lang) = auto_lang {
+                self.select_caption_track(Some(lang));
+                return;
+            }
+        }
         self.captions_enabled.set(next);
         if let Some(engine) = self.mpv_engine_arc() {
             let _ = engine.set_captions_visible(next);
+            self.poll_native_telemetry_once();
         }
         self.show_osd(if next {
             "Captions: On"
@@ -2913,10 +2936,12 @@ impl AppStore {
     /// Switches the active OKLCH theme family immediately and persists it.
     pub(crate) fn set_theme_family(&self, family: ThemeFamily) {
         let resolved_mode = match family {
-            ThemeFamily::StudioLight | ThemeFamily::WarmPaper | ThemeFamily::HighContrastLight => {
-                ThemeMode::Light
-            }
+            ThemeFamily::StudioLight
+            | ThemeFamily::QuietLight
+            | ThemeFamily::WarmPaper
+            | ThemeFamily::HighContrastLight => ThemeMode::Light,
             ThemeFamily::CinemaDark
+            | ThemeFamily::QuietDark
             | ThemeFamily::OledBlack
             | ThemeFamily::MidnightSlate
             | ThemeFamily::HighContrastDark => ThemeMode::Dark,

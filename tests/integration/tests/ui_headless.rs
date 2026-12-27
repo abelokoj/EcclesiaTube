@@ -78,10 +78,12 @@ fn app_ui_foundation_covers_six_v4_icons_seven_themes_and_bilingual_rtl() {
     }
     assert_eq!(uris.len(), ICON_VARIANT_COUNT);
 
-    // All 7 OKLCH theme families resolve pure-black video stage, 8 luminous tones, and SponsorBlock colors.
+    // All 9 OKLCH theme families resolve pure-black video stage, 8 luminous tones, and SponsorBlock colors.
     let families = [
         ThemeFamily::StudioLight,
         ThemeFamily::CinemaDark,
+        ThemeFamily::QuietLight,
+        ThemeFamily::QuietDark,
         ThemeFamily::OledBlack,
         ThemeFamily::WarmPaper,
         ThemeFamily::MidnightSlate,

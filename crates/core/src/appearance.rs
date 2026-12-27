@@ -150,6 +150,10 @@ pub enum ThemeFamily {
     /// Deep calibrated cinema dark workspace (`cinema-dark.toml`).
     #[default]
     CinemaDark,
+    /// Whisper-quiet pure-white paper workspace with sunken sidebar and hairline borders (`quiet-light.toml`).
+    QuietLight,
+    /// Whisper-quiet charcoal dark workspace with stepped surfaces and hairline borders (`quiet-dark.toml`).
+    QuietDark,
     /// True zero-emission `#000000` OLED dark workspace (`oled-black.toml`).
     OledBlack,
     /// Warm low-glare reading paper workspace (`warm-paper.toml`).

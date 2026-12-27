@@ -15,15 +15,17 @@ use ecclesia_tube_core::{
     AUDIO_EQ_BAND_FREQS_HZ, AudioEqPreset, ChannelFilterOverride, Comment, ControlBarPlacement,
     DownloadKind, EnhancementBarControls, FilterSurface, HdrToneMappingMode, HeatmapBucket,
     MediaQuality, MuteMode, PlaybackState, PlayerEngineKind, ProxyInstanceProtocol,
-    SponsorCategory, SponsorVoteKind, StreamFormatMode, SubtitleAlignX, SubtitleAssOverride,
-    SubtitleBorderStyle, SubtitleStylePreset, UiLayoutStyle, VideoFilterPreset, VideoPlayability,
-    VideoRotation, VideoUpscalePreset, ViewingMode, WatchedProgressMode,
+    SponsorCategory, SponsorVoteKind, StreamFormatMode, SubtitleAlignX, SubtitleAlignY,
+    SubtitleAssOverride, SubtitleBorderStyle, SubtitleStylePreset, UiLayoutStyle,
+    VideoFilterPreset, VideoPlayability, VideoRotation, VideoUpscalePreset, ViewingMode,
+    WatchedProgressMode,
 };
 use ecclesia_tube_downloads::ClipExportFormat;
 use ecclesia_tube_enrich::{
     SponsorSubmissionAction, active_chapter_index as enrich_active_chapter_index, video_hash_prefix,
 };
 use ecclesia_tube_extract::LiveChatMode;
+use ecclesia_tube_platform::list_installed_system_fonts;
 use ecclesia_tube_player::preset_display_name;
 use ecclesia_tube_player_win::{SurfaceMetrics, VIDEO_SURFACE_COMPONENT_NAME};
 use nsh_base::{button, theme, tooltip};
@@ -81,11 +83,15 @@ struct WatchUiState {
     queue_card_expanded: Signal<bool>,
     related_filter: Signal<RelatedFilter>,
     watch_viewport_h: Signal<f32>,
+    stage_container_w: Signal<f32>,
     measured_stage_w: Signal<f32>,
     measured_stage_h: Signal<f32>,
     center_tools_expanded: Signal<bool>,
     center_overflow_open: Signal<bool>,
     hud_bottom_hovered: Signal<bool>,
+    sub_font_search: Signal<String>,
+    installed_fonts: Signal<Vec<String>>,
+    fonts_loading: Signal<bool>,
 }
 
 /// Memoized subset of [`ecclesia_tube_core::AppSettings`] affecting Watch metadata and comments,
@@ -158,12 +164,39 @@ pub(crate) fn watch_view(store: AppStore) -> impl IntoElement {
         queue_card_expanded: signal(false),
         related_filter: signal(RelatedFilter::All),
         watch_viewport_h: signal(800.0),
-        measured_stage_w: signal(1280.0),
+        stage_container_w: signal(1080.0),
+        measured_stage_w: signal(1080.0),
         measured_stage_h: signal(468.0),
         center_tools_expanded: signal(true),
         center_overflow_open: signal(false),
         hud_bottom_hovered: signal(false),
+        sub_font_search: signal(String::new()),
+        installed_fonts: signal(if store.is_in_memory {
+            vec![
+                "Arial".to_owned(),
+                "Calibri".to_owned(),
+                "Georgia".to_owned(),
+                "Inter".to_owned(),
+                "Segoe UI".to_owned(),
+                "Times New Roman".to_owned(),
+                "Verdana".to_owned(),
+            ]
+        } else {
+            Vec::new()
+        }),
+        fonts_loading: signal(!store.is_in_memory),
     };
+    if !store.is_in_memory {
+        let fonts_sig = ui_state.installed_fonts;
+        let loading_sig = ui_state.fonts_loading;
+        store.spawn_on_root(async move {
+            let loaded = blocking(list_installed_system_fonts)
+                .await
+                .unwrap_or_default();
+            fonts_sig.set(loaded);
+            loading_sig.set(false);
+        });
+    }
     let meta_prefs = computed(move || {
         store.settings.with(|s| WatchMetaPrefs {
             dearrow_titles_enabled: s.enrichment.dearrow_titles_enabled,
@@ -328,88 +361,62 @@ pub(crate) fn watch_view(store: AppStore) -> impl IntoElement {
             )
         };
 
+        let watch_scroll = scroll()
+            .flex_1()
+            .min_w(px(0.0))
+            .element_ref(&scroll_ref)
+            .on_scroll(move |ev: &ScrollEvent| {
+                let threshold = ui_state.measured_stage_h.get_untracked().max(240.0) + 24.0;
+                let past = ev.offset.y.0 > threshold;
+                if store.watch_scrolled_past_stage.get_untracked() != past {
+                    store.watch_scrolled_past_stage.set(past);
+                }
+            });
+
+        // Always dock the resizable right context drawer at the top-right beside the watch column
+        // whenever open (in both Standard and Wide/Theater layouts) so it never drops below the
+        // video stage leaving an empty void on the right. Closing the drawer gives 100% full width.
         let content = if wide_now && modern_now {
-            // Cinema Modern Theater / Full-Width mode: full-bleed edge-to-edge player above
-            // airy padded metadata + resizable right drawer.
-            scroll()
+            view()
                 .flex_1()
-                .element_ref(&scroll_ref)
-                .on_scroll(move |ev: &ScrollEvent| {
-                    let threshold = ui_state.measured_stage_h.get_untracked().max(240.0) + 24.0;
-                    let past = ev.offset.y.0 > threshold;
-                    if store.watch_scrolled_past_stage.get_untracked() != past {
-                        store.watch_scrolled_past_stage.set(past);
-                    }
-                })
+                .flex_row()
+                .overflow_hidden()
                 .child(
-                    view()
-                        .w_full()
-                        .gap_3()
-                        .child(view().px(px(20.0)).pt_2().child(playability_slot()))
-                        .child(render_player_stage(
-                            store, false, true, ui_state, true, true,
-                        ))
-                        .child(
-                            view()
-                                .px(px(20.0))
-                                .pb_6()
-                                .gap_3()
-                                .child(controls_bar_slot())
-                                .child(render_enhancement_popover(store, ui_state))
-                                .child(
-                                    view()
-                                        .flex_row()
-                                        .items_stretch()
-                                        .child(
-                                            view()
-                                                .flex_1()
-                                                .min_w(px(0.0))
-                                                .pr_4()
-                                                .gap_4()
-                                                .child(metadata_slot()),
+                    watch_scroll.child(
+                        view()
+                            .w_full()
+                            .child(dynamic(move || {
+                                let hide_ext = store
+                                    .settings
+                                    .with(|s| s.distraction.hide_external_platform_links);
+                                store.watch_video.with(|opt| {
+                                    opt.as_ref().and_then(|v| {
+                                        render_playability_banner(
+                                            store,
+                                            &v.playability,
+                                            &v.summary.id,
+                                            hide_ext,
                                         )
-                                        .child(drawer_slot()),
-                                ),
-                        ),
+                                        .map(|banner| view().px(px(20.0)).py_2().child(banner))
+                                    })
+                                })
+                            }))
+                            .child(render_player_stage(
+                                store, false, true, ui_state, true, true,
+                            ))
+                            .child(
+                                view()
+                                    .px(px(20.0))
+                                    .pt_3()
+                                    .pb_6()
+                                    .gap_3()
+                                    .child(controls_bar_slot())
+                                    .child(render_enhancement_popover(store, ui_state))
+                                    .child(metadata_slot()),
+                            ),
+                    ),
                 )
-                .into_element()
-        } else if wide_now {
-            scroll()
-                .flex_1()
-                .element_ref(&scroll_ref)
-                .on_scroll(move |ev: &ScrollEvent| {
-                    let threshold = ui_state.measured_stage_h.get_untracked().max(240.0) + 24.0;
-                    let past = ev.offset.y.0 > threshold;
-                    if store.watch_scrolled_past_stage.get_untracked() != past {
-                        store.watch_scrolled_past_stage.set(past);
-                    }
-                })
-                .child(
-                    view()
-                        .w_full()
-                        .p_4()
-                        .gap_3()
-                        .child(playability_slot())
-                        .child(render_player_stage(
-                            store, false, true, ui_state, false, false,
-                        ))
-                        .child(controls_bar_slot())
-                        .child(render_enhancement_popover(store, ui_state))
-                        .child(
-                            view()
-                                .flex_row()
-                                .items_stretch()
-                                .child(
-                                    view()
-                                        .flex_1()
-                                        .min_w(px(0.0))
-                                        .pr_4()
-                                        .gap_4()
-                                        .child(metadata_slot()),
-                                )
-                                .child(drawer_slot()),
-                        ),
-                )
+                .child(drawer_slot())
                 .into_element()
         } else {
             view()
@@ -417,31 +424,19 @@ pub(crate) fn watch_view(store: AppStore) -> impl IntoElement {
                 .flex_row()
                 .overflow_hidden()
                 .child(
-                    scroll()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .element_ref(&scroll_ref)
-                        .on_scroll(move |ev: &ScrollEvent| {
-                            let threshold =
-                                ui_state.measured_stage_h.get_untracked().max(240.0) + 24.0;
-                            let past = ev.offset.y.0 > threshold;
-                            if store.watch_scrolled_past_stage.get_untracked() != past {
-                                store.watch_scrolled_past_stage.set(past);
-                            }
-                        })
-                        .child(
-                            view()
-                                .w_full()
-                                .p_4()
-                                .gap_3()
-                                .child(playability_slot())
-                                .child(render_player_stage(
-                                    store, false, false, ui_state, modern_now, false,
-                                ))
-                                .child(controls_bar_slot())
-                                .child(render_enhancement_popover(store, ui_state))
-                                .child(metadata_slot()),
-                        ),
+                    watch_scroll.child(
+                        view()
+                            .w_full()
+                            .p_4()
+                            .gap_3()
+                            .child(playability_slot())
+                            .child(render_player_stage(
+                                store, false, wide_now, ui_state, modern_now, false,
+                            ))
+                            .child(controls_bar_slot())
+                            .child(render_enhancement_popover(store, ui_state))
+                            .child(metadata_slot()),
+                    ),
                 )
                 .child(drawer_slot())
                 .into_element()
@@ -815,17 +810,24 @@ fn render_player_stage(
             || store.active_enhancement_popover.get() != EnhancementPopover::None
     });
 
+    // Compute reactive stage height from the full-width wrapper width and decoded video aspect
+    // ratio (capped at 82-85% of viewport height) rather than combining `.aspect_ratio()` +
+    // `.max_h()` on the same element, which caused Taffy to shrink the stage width away from the
+    // right edge on wide windows.
+    let stage_h_memo = computed(move || {
+        let avail_w = ui_state.stage_container_w.get().max(320.0);
+        let aspect = stage_aspect_memo.get().clamp(4.0 / 3.0, 21.0 / 9.0);
+        let vh = ui_state.watch_viewport_h.get().max(480.0);
+        let factor = if wide_stage { 0.85 } else { 0.82 };
+        let max_h = (vh * factor).max(320.0);
+        (avail_w / aspect).clamp(240.0, max_h)
+    });
+
     let base_stage = if !is_fullscreen_stage {
         let responsive_box = view()
             .w_full()
             .flex_shrink_0()
-            .aspect_ratio(move || stage_aspect_memo.get())
-            .min_h(px(240.0))
-            .max_h(move || {
-                let vh = ui_state.watch_viewport_h.get().max(480.0);
-                let factor = if wide_stage { 0.85 } else { 0.82 };
-                Length::from(px((vh * factor).max(320.0)))
-            });
+            .h(move || Length::from(px(stage_h_memo.get())));
         if is_modern && edge_to_edge_theater {
             responsive_box
         } else if is_modern {
@@ -861,7 +863,7 @@ fn render_player_stage(
         view().flex_1().w_full().h_full()
     };
 
-    base_stage
+    let stage_view = base_stage
         .overflow_hidden()
         .relative()
         .on_layout(move |bounds: &Bounds<Points>| {
@@ -1298,62 +1300,158 @@ fn render_player_stage(
                     ))
             })
         }))
-        // Optional Captions overlay preview honoring caption_font_scale_percent & background opacity
-        .child(when(
-            move || store.captions_enabled.get(),
-            move || {
-                view()
-                    .absolute()
-                    .bottom(px(98.0))
-                    .left_0()
-                    .right_0()
-                    .items_center()
-                    .pointer_events(PointerEvents::None)
-                    .child(
-                        view()
-                            .px_3()
-                            .py_1()
+        // Full-fidelity Subtitle Studio fallback overlay rendered ONLY when native `libmpv` does
+        // not already have an active subtitle track selected (preventing duplicate subtitles while
+        // honoring font family, size, scale, bold, italic, color, opacity, border style, outline,
+        // shadow, box backdrop, letter spacing, alignment, position, margins, and sync delay).
+        .child(dynamic(move || {
+            if !store.captions_enabled.get() {
+                return None;
+            }
+            let native_sub_active = show_native_surface.get()
+                && store
+                    .native_telemetry
+                    .with(|t| t.active_sub_track_id.is_some());
+            if native_sub_active {
+                return None;
+            }
+            let (st, scale_pct, delay_ms) = store.settings.with(|s| {
+                (
+                    s.player.subtitle_style.clone(),
+                    s.player.caption_font_scale_percent,
+                    s.player.subtitle_delay_ms,
+                )
+            });
+            let pos = store.playback_pos_secs.get() - (f64::from(delay_ms) / 1000.0);
+            let cue_text = store.transcript_cues.with(|cues| {
+                if cues.is_empty() {
+                    return None;
+                }
+                cues.iter()
+                    .rev()
+                    .find(|c| {
+                        let end = c.start_secs + c.duration_secs.max(0.5);
+                        pos >= c.start_secs && pos <= end + 0.6
+                    })
+                    .or_else(|| cues.iter().rev().find(|c| c.start_secs <= pos))
+                    .map(|c| c.text.clone())
+                    .filter(|t| !t.trim().is_empty())
+            })?;
+
+            let stage_h = ui_state.measured_stage_h.get().max(320.0);
+            let margin_x = f32::from(st.margin_x).clamp(0.0, 150.0);
+            let margin_y = f32::from(st.margin_y).clamp(0.0, 150.0);
+            let usable_h = (stage_h - 88.0 - margin_y).max(120.0);
+            let top_px = match st.align_y {
+                SubtitleAlignY::Top => {
+                    let frac = (f32::from(st.vertical_pos_percent) / 100.0).clamp(0.0, 1.0);
+                    (margin_y + 12.0 + frac * (usable_h * 0.35)).min(stage_h - 110.0)
+                }
+                SubtitleAlignY::Center => (stage_h * 0.45).max(32.0),
+                SubtitleAlignY::Bottom => {
+                    let frac = (f32::from(st.vertical_pos_percent) / 100.0).clamp(0.0, 1.0);
+                    (16.0 + frac * (usable_h - 28.0)).clamp(16.0, (stage_h - 92.0).max(24.0))
+                }
+            };
+
+            let font_px =
+                ((f32::from(st.font_size) * 0.42) * (f32::from(scale_pct) / 100.0)).clamp(11.0, 64.0);
+            let fg_alpha = (f32::from(st.text_opacity) / 100.0).clamp(0.15, 1.0);
+            let bg_alpha = (f32::from(st.background_opacity) / 100.0).clamp(0.0, 1.0);
+
+            let mut cap_txt = text(cue_text)
+                .text_size(px(font_px))
+                .text_color(adaptive_color_from_hex(&st.text_color_hex, fg_alpha))
+                .font_weight(if st.bold {
+                    FontWeight::BOLD
+                } else {
+                    FontWeight::NORMAL
+                });
+            if st.italic {
+                cap_txt = cap_txt.italic();
+            }
+            if let Some(ref fam) = st.font_family {
+                let trimmed = fam.trim();
+                if !trimmed.is_empty() {
+                    cap_txt = cap_txt.font_family(SharedString::from(trimmed.to_owned()));
+                }
+            }
+            if st.letter_spacing.abs() > 0.01 {
+                cap_txt =
+                    cap_txt.letter_spacing(px((st.letter_spacing * 0.5).clamp(-1.5, 6.0)));
+            }
+            cap_txt = match st.align_x {
+                SubtitleAlignX::Left => cap_txt.text_left(),
+                SubtitleAlignX::Center => cap_txt.text_center(),
+                SubtitleAlignX::Right => cap_txt.text_right(),
+            };
+            if st.shadow_offset > 0.1 && st.shadow_opacity > 0 {
+                let shadow_col = adaptive_color_from_hex(
+                    &st.shadow_color_hex,
+                    (f32::from(st.shadow_opacity) / 100.0).clamp(0.0, 1.0),
+                );
+                cap_txt = if st.shadow_offset >= 3.5 {
+                    cap_txt.text_shadow_lg()
+                } else if st.shadow_offset >= 1.5 {
+                    cap_txt.text_shadow_md()
+                } else {
+                    cap_txt.text_shadow_sm()
+                }
+                .text_shadow_color(shadow_col);
+            } else if st.border_size > 0.1 && st.border_opacity > 0 {
+                cap_txt = cap_txt.text_shadow_sm().text_shadow_color(
+                    adaptive_color_from_hex(
+                        &st.border_color_hex,
+                        (f32::from(st.border_opacity) / 100.0).clamp(0.0, 1.0),
+                    ),
+                );
+            }
+
+            let mut cap_box = view().max_w(relative(0.92)).px_3().py_1();
+            match st.border_style {
+                SubtitleBorderStyle::OpaqueBox => {
+                    cap_box = cap_box
+                        .rounded_lg()
+                        .bg(adaptive_color_from_hex(&st.background_color_hex, bg_alpha));
+                }
+                SubtitleBorderStyle::BackgroundBox => {
+                    cap_box = cap_box
+                        .px_4()
+                        .py_2()
+                        .rounded_sm()
+                        .bg(adaptive_color_from_hex(&st.background_color_hex, bg_alpha));
+                    if st.border_size > 0.1 && st.border_opacity > 0 {
+                        cap_box = cap_box
+                            .border(px((st.border_size * 0.35).clamp(0.5, 2.5)))
+                            .border_color(adaptive_color_from_hex(
+                                &st.border_color_hex,
+                                f32::from(st.border_opacity) / 100.0,
+                            ));
+                    }
+                }
+                SubtitleBorderStyle::OutlineAndShadow => {
+                    if st.background_opacity > 0 {
+                        cap_box = cap_box
                             .rounded_md()
-                            .bg(move || {
-                                let bg_pct = store
-                                    .settings
-                                    .with(|s| s.player.caption_background_opacity);
-                                let opacity = (f32::from(bg_pct) / 100.0).clamp(0.0, 1.0);
-                                theme()
-                                    .color("hud-scrim")
-                                    .unwrap_or_else(|| AdaptiveColor::from(black()))
-                                    .opacity(opacity)
-                            })
-                            .child(
-                                text(move || {
-                                    let pos = store.playback_pos_secs.get();
-                                    store.transcript_cues.with(|cues| {
-                                        cues.iter()
-                                            .rev()
-                                            .find(|c| c.start_secs <= pos)
-                                            .or_else(|| cues.first())
-                                            .map(|c| SharedString::from(c.text.clone()))
-                                            .unwrap_or_else(|| {
-                                                SharedString::from("Captions active")
-                                            })
-                                    })
-                                })
-                                .text_size(move || {
-                                    let scale = store
-                                        .settings
-                                        .with(|s| s.player.caption_font_scale_percent);
-                                    let px_val = (14.0 * f32::from(scale) / 100.0).clamp(10.0, 34.0);
-                                    Length::from(px(px_val))
-                                })
-                                .text_color(move || {
-                                    theme()
-                                        .color("hud-foreground")
-                                        .unwrap_or_else(|| theme().primary_foreground)
-                                }),
-                            ),
-                    )
-            },
-        ))
+                            .bg(adaptive_color_from_hex(&st.background_color_hex, bg_alpha));
+                    }
+                }
+            }
+
+            let mut container = view()
+                .absolute()
+                .top(px(top_px))
+                .left_0()
+                .right_0()
+                .px(px(margin_x.max(12.0)))
+                .pointer_events(PointerEvents::None);
+            container = match st.align_x {
+                SubtitleAlignX::Left => container.items_start(),
+                SubtitleAlignX::Center => container.items_center(),
+                SubtitleAlignX::Right => container.items_end(),
+            };
+            Some(container.child(cap_box.child(cap_txt)))
+        }))
         // Top-right non-overlapping overlay stack: Cinema Dim exit + SponsorBlock AutoSkip Toast + MuteAudio badge
         .child(
             view()
@@ -1818,7 +1916,25 @@ fn render_player_stage(
                 move || render_player_hud(store, is_fullscreen_stage),
             )
             .into_element()
-        })
+        });
+
+    if is_fullscreen_stage {
+        stage_view
+    } else {
+        view()
+            .w_full()
+            .flex_shrink_0()
+            .on_layout(move |bounds: &Bounds<Points>| {
+                let w = bounds.size.width.0;
+                if w.is_finite()
+                    && w > 50.0
+                    && (ui_state.stage_container_w.get_untracked() - w).abs() > 1.0
+                {
+                    ui_state.stage_container_w.set(w);
+                }
+            })
+            .child(stage_view)
+    }
 }
 
 fn render_player_hud(store: AppStore, is_fullscreen_stage: bool) -> impl IntoElement {
@@ -3121,17 +3237,22 @@ fn render_speed_control_popover(store: AppStore) -> View {
 
 fn popover_header(store: AppStore, title: &'static str) -> View {
     view()
+        .w_full()
         .flex_row()
         .items_center()
         .justify_between()
         .gap_2()
         .child(
             text(title)
+                .flex_1()
+                .min_w(px(0.0))
+                .truncate()
+                .number_of_lines(1u32)
                 .text_sm()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(move || theme().popover_foreground),
         )
-        .child(ui_button(
+        .child(view().flex_shrink_0().child(ui_button(
             "Close",
             ButtonVariant::Ghost,
             ControlSize::Xs,
@@ -3140,7 +3261,7 @@ fn popover_header(store: AppStore, title: &'static str) -> View {
                     .active_enhancement_popover
                     .set(EnhancementPopover::None)
             },
-        ))
+        )))
 }
 
 fn render_quality_picker_popover(store: AppStore) -> View {
@@ -3429,49 +3550,69 @@ fn render_audio_track_picker_popover(store: AppStore) -> View {
 
     view()
         .w(px(380.0))
-        .p(px(14.0))
-        .gap_3()
         .rounded(px(10.0))
+        .overflow_hidden()
         .border_1()
         .border_color(move || theme().border)
         .bg(move || theme().popover)
-        .child(popover_header(store, "Audio Tracks & Output Device"))
-        .child(scroll().max_h(px(160.0)).child(track_list))
-        .child(ui_separator())
         .child(
             view()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .child(
-                    text("Output Device")
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(move || theme().muted_foreground),
-                )
-                .child(ui_button(
-                    "Refresh",
-                    ButtonVariant::Ghost,
-                    ControlSize::Xs,
-                    move || store.refresh_audio_output_devices(),
-                )),
+                .w_full()
+                .px(px(14.0))
+                .pt(px(12.0))
+                .pb(px(10.0))
+                .child(popover_header(store, "Audio Tracks & Output Device")),
         )
-        .child(device_pills)
         .child(ui_separator())
-        .child(ui_switch(
-            move || {
-                store
-                    .settings
-                    .with(|s| s.player.prefer_original_audio_track)
-            },
-            "Prefer creator original audio language",
-            move |on| store.update_settings(|s| s.player.prefer_original_audio_track = on),
-        ))
-        .child(ui_switch(
-            move || store.settings.with(|s| s.player.skip_silence),
-            "Skip silence dynamically",
-            move |on| store.update_settings(|s| s.player.skip_silence = on),
-        ))
+        .child(
+            scroll().w_full().max_h(px(420.0)).child(
+                view()
+                    .w_full()
+                    .pl(px(14.0))
+                    .pr(px(18.0))
+                    .pt(px(10.0))
+                    .pb(px(14.0))
+                    .gap_3()
+                    .child(track_list)
+                    .child(ui_separator())
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                text("Output Device")
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(move || theme().muted_foreground),
+                            )
+                            .child(ui_button(
+                                "Refresh",
+                                ButtonVariant::Ghost,
+                                ControlSize::Xs,
+                                move || store.refresh_audio_output_devices(),
+                            )),
+                    )
+                    .child(device_pills)
+                    .child(ui_separator())
+                    .child(ui_switch(
+                        move || {
+                            store
+                                .settings
+                                .with(|s| s.player.prefer_original_audio_track)
+                        },
+                        "Prefer creator original audio language",
+                        move |on| {
+                            store.update_settings(|s| s.player.prefer_original_audio_track = on)
+                        },
+                    ))
+                    .child(ui_switch(
+                        move || store.settings.with(|s| s.player.skip_silence),
+                        "Skip silence dynamically",
+                        move |on| store.update_settings(|s| s.player.skip_silence = on),
+                    )),
+            ),
+        )
 }
 
 fn render_subtitle_live_preview(store: AppStore) -> View {
@@ -3780,33 +3921,57 @@ fn render_subtitle_picker_popover(store: AppStore, ui_state: WatchUiState) -> Vi
         ));
     }
 
-    let text_swatches: [(&str, &str); 5] = [
+    let text_swatches: [(&str, &str); 6] = [
         ("White", "#FFFFFF"),
         ("Cinema Yellow", "#FFD84D"),
         ("Warm Cream", "#FFF4D6"),
         ("Sky Cyan", "#7CE8FF"),
         ("Mint Green", "#9CF5B5"),
+        ("Soft Amber", "#FDBA74"),
+    ];
+    let outline_swatches: [(&str, &str); 5] = [
+        ("Black", "#000000"),
+        ("Deep Navy", "#090D16"),
+        ("Charcoal", "#1E293B"),
+        ("Dark Umber", "#27170A"),
+        ("White", "#FFFFFF"),
+    ];
+    let box_swatches: [(&str, &str); 4] = [
+        ("Pure Black", "#000000"),
+        ("Obsidian", "#0A0A0A"),
+        ("Midnight Slate", "#0F172A"),
+        ("Warm Ink", "#1C1917"),
     ];
 
     let ext_path_sig = ui_state.ext_sub_path;
+    let sub_font_search = ui_state.sub_font_search;
+    let installed_fonts = ui_state.installed_fonts;
+    let fonts_loading = ui_state.fonts_loading;
 
     view()
         .w(px(460.0))
-        .p(px(14.0))
-        .gap_3()
         .rounded(px(10.0))
+        .overflow_hidden()
         .border_1()
         .border_color(move || theme().border)
         .bg(move || theme().popover)
-        // Pinned header: Title + Captions Enabled switch + Close
+        // Pinned header: Truncating Title + Captions Enabled switch + Close (never clips right edge)
         .child(
             view()
+                .w_full()
+                .px(px(14.0))
+                .pt(px(12.0))
+                .pb(px(10.0))
                 .flex_row()
                 .items_center()
                 .justify_between()
                 .gap_2()
                 .child(
-                    text("Subtitle Studio & Dual Subtitles")
+                    text("Subtitle Studio")
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .truncate()
+                        .number_of_lines(1u32)
                         .text_sm()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(move || theme().popover_foreground),
@@ -3816,6 +3981,7 @@ fn render_subtitle_picker_popover(store: AppStore, ui_state: WatchUiState) -> Vi
                         .flex_row()
                         .items_center()
                         .gap_2()
+                        .flex_shrink_0()
                         .child(ui_switch(
                             move || store.captions_enabled.get(),
                             "Enabled",
@@ -3837,706 +4003,1177 @@ fn render_subtitle_picker_popover(store: AppStore, ui_state: WatchUiState) -> Vi
                         )),
                 ),
         )
-        // Bounded scroll body keeping all studio controls compact and accessible
+        .child(ui_separator())
+        // Flush-right scroll body so the scrollbar sits directly at the right edge of the popup
         .child(
-            scroll().max_h(px(480.0)).child(
-                view()
-                    .gap_3()
-                    .pr_1()
-                    // Live Visual Subtitle Preview Box
-                    .child(render_subtitle_live_preview(store))
-                    // Primary Subtitle Track Selector
-                    .child(
-                        view()
-                            .gap_1()
-                            .child(
-                                text("Primary Subtitle Track")
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(move || theme().muted_foreground),
-                            )
-                            .child(scroll().max_h(px(88.0)).child(primary_tracks)),
-                    )
-                    // Dual Subtitle (Secondary Track) + Load 2nd File + Offline Whisper STT
-                    .child(
-                        view()
-                            .gap_2()
-                            .child(
-                                text("Dual Subtitle (Secondary Track)")
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(move || theme().muted_foreground),
-                            )
-                            .child(scroll().max_h(px(88.0)).child(secondary_tracks))
-                            .child(
-                                view()
-                                    .flex_row()
-                                    .flex_wrap()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(ui_button(
-                                        "Load 2nd File...",
-                                        ButtonVariant::Outline,
-                                        ControlSize::Xs,
-                                        move || store.load_secondary_subtitle_file(),
-                                    ))
-                                    .child(ui_button(
-                                        move || {
-                                            if store.whisper_busy.get() {
-                                                SharedString::from("Transcribing...")
-                                            } else {
-                                                SharedString::from("Generate Offline (Whisper)")
-                                            }
-                                        },
-                                        ButtonVariant::Secondary,
-                                        ControlSize::Xs,
-                                        move || store.generate_whisper_subtitles(None),
-                                    )),
-                            ),
-                    )
-                    // External .srt / .vtt / .ass primary subtitle path input + file picker
-                    .child(
-                        view()
-                            .gap_1()
-                            .child(
-                                text("Load External Subtitles (.srt / .vtt / .ass)")
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(move || theme().muted_foreground),
-                            )
-                            .child(
-                                view()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap_1()
-                                    .child(
-                                        ui_input(
-                                            ext_path_sig,
-                                            "Local .srt / .vtt path or URL...".to_owned(),
-                                            move |val| {
-                                                store.load_external_subtitle_path(val.to_owned());
-                                                ext_path_sig.set(String::new());
-                                            },
-                                        )
-                                        .flex_1(),
-                                    )
-                                    .child(ui_button(
-                                        "Load",
-                                        ButtonVariant::Secondary,
-                                        ControlSize::Sm,
-                                        move || {
-                                            let raw = ext_path_sig.get_untracked();
-                                            store.load_external_subtitle_path(raw);
-                                            ext_path_sig.set(String::new());
-                                        },
-                                    ))
-                                    .child(ui_button(
-                                        "Browse...",
-                                        ButtonVariant::Outline,
-                                        ControlSize::Sm,
-                                        move || store.load_external_subtitle_file(),
-                                    )),
-                            ),
-                    )
-                    .child(ui_separator())
-                    // Live Subtitle Sync (sub-delay) row
-                    .child(
-                        view()
-                            .gap_2()
-                            .child(
-                                text("Live Subtitle Sync (sub-delay)")
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(move || theme().muted_foreground),
-                            )
-                            .child(
-                                view()
-                                    .flex_row()
-                                    .flex_wrap()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_1()
-                                    .child(ui_button(
-                                        "-0.5s",
-                                        ButtonVariant::Secondary,
-                                        ControlSize::Xs,
-                                        move || store.adjust_subtitle_delay_ms(-500),
-                                    ))
-                                    .child(ui_button(
-                                        "-0.1s",
-                                        ButtonVariant::Secondary,
-                                        ControlSize::Xs,
-                                        move || store.adjust_subtitle_delay_ms(-100),
-                                    ))
-                                    .child(
-                                        text(move || {
-                                            let secs = f64::from(
-                                                store.settings.with(|s| s.player.subtitle_delay_ms),
-                                            ) / 1000.0;
-                                            SharedString::from(format!("{secs:+.1}s"))
-                                        })
-                                        .px_2()
+            scroll()
+                .w_full()
+                .max_h(move || {
+                    let vh = ui_state.watch_viewport_h.get().max(480.0);
+                    Length::from(px((vh - 180.0).clamp(260.0, 500.0)))
+                })
+                .child(
+                    view()
+                        .w_full()
+                        .pl(px(14.0))
+                        .pr(px(18.0))
+                        .pt(px(10.0))
+                        .pb(px(14.0))
+                        .gap_3()
+                        // Live Visual Subtitle Preview Box
+                        .child(render_subtitle_live_preview(store))
+                        // Primary Subtitle Track Selector
+                        .child(
+                            view()
+                                .gap_1()
+                                .child(
+                                    text("Primary Subtitle Track")
                                         .text_xs()
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .tabular_nums()
-                                        .text_color(move || theme().popover_foreground),
-                                    )
-                                    .child(ui_button(
-                                        "Reset",
-                                        ButtonVariant::Ghost,
-                                        ControlSize::Xs,
-                                        move || store.reset_subtitle_delay(),
-                                    ))
-                                    .child(ui_button(
-                                        "+0.1s",
-                                        ButtonVariant::Secondary,
-                                        ControlSize::Xs,
-                                        move || store.adjust_subtitle_delay_ms(100),
-                                    ))
-                                    .child(ui_button(
-                                        "+0.5s",
-                                        ButtonVariant::Secondary,
-                                        ControlSize::Xs,
-                                        move || store.adjust_subtitle_delay_ms(500),
-                                    )),
-                            ),
-                    )
-                    .child(ui_separator())
-                    // 6 Curated Style Presets + Reset Style
-                    .child(
-                        view()
-                            .gap_2()
-                            .child(
-                                view()
-                                    .flex_row()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_2()
-                                    .child(
-                                        text("Curated Style Presets")
+                                        .text_color(move || theme().muted_foreground),
+                                )
+                                .child(
+                                    scroll()
+                                        .w_full()
+                                        .max_h(px(88.0))
+                                        .child(view().pr(px(14.0)).child(primary_tracks)),
+                                ),
+                        )
+                        // Dual Subtitle (Secondary Track) + Load 2nd File + Offline Whisper STT
+                        .child(
+                            view()
+                                .gap_2()
+                                .child(
+                                    text("Dual Subtitle (Secondary Track)")
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(move || theme().muted_foreground),
+                                )
+                                .child(
+                                    scroll()
+                                        .w_full()
+                                        .max_h(px(88.0))
+                                        .child(view().pr(px(14.0)).child(secondary_tracks)),
+                                )
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(ui_button(
+                                            "Load 2nd File...",
+                                            ButtonVariant::Outline,
+                                            ControlSize::Xs,
+                                            move || store.load_secondary_subtitle_file(),
+                                        ))
+                                        .child(ui_button(
+                                            move || {
+                                                if store.whisper_busy.get() {
+                                                    SharedString::from("Transcribing...")
+                                                } else {
+                                                    SharedString::from("Generate Offline (Whisper)")
+                                                }
+                                            },
+                                            ButtonVariant::Secondary,
+                                            ControlSize::Xs,
+                                            move || store.generate_whisper_subtitles(None),
+                                        )),
+                                ),
+                        )
+                        // External .srt / .vtt / .ass primary subtitle path input + file picker
+                        .child(
+                            view()
+                                .gap_1()
+                                .child(
+                                    text("Load External Subtitles (.srt / .vtt / .ass)")
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(move || theme().muted_foreground),
+                                )
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_1()
+                                        .child(
+                                            ui_input(
+                                                ext_path_sig,
+                                                "Local .srt / .vtt path or URL...".to_owned(),
+                                                move |val| {
+                                                    store.load_external_subtitle_path(
+                                                        val.to_owned(),
+                                                    );
+                                                    ext_path_sig.set(String::new());
+                                                },
+                                            )
+                                            .flex_1(),
+                                        )
+                                        .child(ui_button(
+                                            "Load",
+                                            ButtonVariant::Secondary,
+                                            ControlSize::Sm,
+                                            move || {
+                                                let raw = ext_path_sig.get_untracked();
+                                                store.load_external_subtitle_path(raw);
+                                                ext_path_sig.set(String::new());
+                                            },
+                                        ))
+                                        .child(ui_button(
+                                            "Browse...",
+                                            ButtonVariant::Outline,
+                                            ControlSize::Sm,
+                                            move || store.load_external_subtitle_file(),
+                                        )),
+                                ),
+                        )
+                        .child(ui_separator())
+                        // Live Subtitle Sync (sub-delay) row
+                        .child(
+                            view()
+                                .gap_2()
+                                .child(
+                                    text("Live Subtitle Sync (sub-delay)")
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(move || theme().muted_foreground),
+                                )
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_1()
+                                        .child(ui_button(
+                                            "-0.5s",
+                                            ButtonVariant::Secondary,
+                                            ControlSize::Xs,
+                                            move || store.adjust_subtitle_delay_ms(-500),
+                                        ))
+                                        .child(ui_button(
+                                            "-0.1s",
+                                            ButtonVariant::Secondary,
+                                            ControlSize::Xs,
+                                            move || store.adjust_subtitle_delay_ms(-100),
+                                        ))
+                                        .child(
+                                            text(move || {
+                                                let secs = f64::from(
+                                                    store
+                                                        .settings
+                                                        .with(|s| s.player.subtitle_delay_ms),
+                                                ) / 1000.0;
+                                                SharedString::from(format!("{secs:+.1}s"))
+                                            })
+                                            .px_2()
                                             .text_xs()
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(move || theme().muted_foreground),
-                                    )
-                                    .child(ui_button(
-                                        "Reset Style",
-                                        ButtonVariant::Ghost,
-                                        ControlSize::Xs,
-                                        move || store.reset_subtitle_style(),
-                                    )),
-                            )
-                            .child(view().flex_row().flex_wrap().gap_1().children(
-                                SubtitleStylePreset::ALL.into_iter().map(move |preset| {
-                                    ui_pill_toggle(
-                                        preset.display_name(),
-                                        move || {
-                                            if store
-                                                .settings
-                                                .with(|s| s.player.subtitle_style.preset == preset)
-                                            {
-                                                PillState::Selected
+                                            .tabular_nums()
+                                            .text_color(move || theme().popover_foreground),
+                                        )
+                                        .child(ui_button(
+                                            "Reset",
+                                            ButtonVariant::Ghost,
+                                            ControlSize::Xs,
+                                            move || store.reset_subtitle_delay(),
+                                        ))
+                                        .child(ui_button(
+                                            "+0.1s",
+                                            ButtonVariant::Secondary,
+                                            ControlSize::Xs,
+                                            move || store.adjust_subtitle_delay_ms(100),
+                                        ))
+                                        .child(ui_button(
+                                            "+0.5s",
+                                            ButtonVariant::Secondary,
+                                            ControlSize::Xs,
+                                            move || store.adjust_subtitle_delay_ms(500),
+                                        )),
+                                ),
+                        )
+                        .child(ui_separator())
+                        // 6 Curated Style Presets + Reset Style
+                        .child(
+                            view()
+                                .gap_2()
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
+                                        .child(
+                                            text("Curated Style Presets")
+                                                .text_xs()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(move || theme().muted_foreground),
+                                        )
+                                        .child(ui_button(
+                                            "Reset Style",
+                                            ButtonVariant::Ghost,
+                                            ControlSize::Xs,
+                                            move || store.reset_subtitle_style(),
+                                        )),
+                                )
+                                .child(view().flex_row().flex_wrap().gap_1().children(
+                                    SubtitleStylePreset::ALL.into_iter().map(move |preset| {
+                                        ui_pill_toggle(
+                                            preset.display_name(),
+                                            move || {
+                                                if store.settings.with(|s| {
+                                                    s.player.subtitle_style.preset == preset
+                                                }) {
+                                                    PillState::Selected
+                                                } else {
+                                                    PillState::Inactive
+                                                }
+                                            },
+                                            move || store.apply_subtitle_style_preset(preset),
+                                        )
+                                    }),
+                                )),
+                        )
+                        .child(ui_separator())
+                        // Searchable Installed System Font Picker for Subtitles
+                        .child(
+                            view()
+                                .gap_2()
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
+                                        .child(
+                                            text("Subtitle Font Family")
+                                                .text_xs()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(move || theme().muted_foreground),
+                                        )
+                                        .child(
+                                            view()
+                                                .flex_row()
+                                                .items_center()
+                                                .gap_1()
+                                                .child(ui_pill_toggle(
+                                                    "System Default",
+                                                    move || {
+                                                        if store.settings.with(|s| {
+                                                            s.player
+                                                                .subtitle_style
+                                                                .font_family
+                                                                .is_none()
+                                                        }) {
+                                                            PillState::Selected
+                                                        } else {
+                                                            PillState::Inactive
+                                                        }
+                                                    },
+                                                    move || {
+                                                        store.update_subtitle_style(|st| {
+                                                            st.font_family = None;
+                                                        });
+                                                    },
+                                                ))
+                                                .child(dynamic(move || {
+                                                    let count = installed_fonts.with(Vec::len);
+                                                    let busy = fonts_loading.get();
+                                                    ui_badge(
+                                                        if busy {
+                                                            "Scanning...".to_owned()
+                                                        } else {
+                                                            format!("{count} fonts")
+                                                        },
+                                                        BadgeTone::Neutral,
+                                                    )
+                                                })),
+                                        ),
+                                )
+                                .child(
+                                    ui_input(
+                                        sub_font_search,
+                                        "Search installed fonts (or press Enter to apply)..."
+                                            .to_owned(),
+                                        move |raw| {
+                                            let trimmed = raw.trim();
+                                            if trimmed.is_empty() {
+                                                store.update_subtitle_style(|st| {
+                                                    st.font_family = None;
+                                                });
                                             } else {
-                                                PillState::Inactive
+                                                let owned = trimmed.to_owned();
+                                                store.update_subtitle_style(|st| {
+                                                    st.font_family = Some(owned);
+                                                });
                                             }
                                         },
-                                        move || store.apply_subtitle_style_preset(preset),
                                     )
-                                }),
-                            )),
-                    )
-                    .child(ui_separator())
-                    // Typography & Styling Controls: Bold / Italic + Text Color swatches + Border Style
-                    .child(
-                        view()
-                            .gap_2()
-                            .child(
-                                text("Typography & Styling")
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(move || theme().muted_foreground),
-                            )
-                            .child(
-                                view()
-                                    .flex_row()
-                                    .flex_wrap()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_2()
-                                    .child(
-                                        view()
-                                            .flex_row()
-                                            .items_center()
-                                            .gap_1()
-                                            .child(ui_pill_toggle(
-                                                "Bold",
-                                                move || {
-                                                    if store
-                                                        .settings
-                                                        .with(|s| s.player.subtitle_style.bold)
-                                                    {
-                                                        PillState::Selected
-                                                    } else {
-                                                        PillState::Inactive
-                                                    }
-                                                },
-                                                move || {
-                                                    store.update_subtitle_style(|st| {
-                                                        st.bold = !st.bold;
-                                                    });
-                                                },
-                                            ))
-                                            .child(ui_pill_toggle(
-                                                "Italic",
-                                                move || {
-                                                    if store
-                                                        .settings
-                                                        .with(|s| s.player.subtitle_style.italic)
-                                                    {
-                                                        PillState::Selected
-                                                    } else {
-                                                        PillState::Inactive
-                                                    }
-                                                },
-                                                move || {
-                                                    store.update_subtitle_style(|st| {
-                                                        st.italic = !st.italic;
-                                                    });
-                                                },
-                                            )),
-                                    )
-                                    .child(view().flex_row().items_center().gap_1().children(
-                                        text_swatches.into_iter().map(move |(name, hex)| {
-                                            let is_cur = move || {
-                                                store.settings.with(|s| {
-                                                    s.player
-                                                        .subtitle_style
-                                                        .text_color_hex
-                                                        .eq_ignore_ascii_case(hex)
-                                                })
-                                            };
-                                            button()
-                                                .accessibility_label(SharedString::from(format!(
-                                                    "Subtitle text color {name}"
-                                                )))
-                                                .on_press(move || {
-                                                    store.update_subtitle_style(|st| {
-                                                        st.text_color_hex = hex.to_owned();
-                                                    });
-                                                })
-                                                .w(px(22.0))
-                                                .h(px(22.0))
-                                                .rounded_full()
-                                                .bg(adaptive_color_from_hex(hex, 1.0))
-                                                .border_2()
-                                                .border_color(move || {
-                                                    if is_cur() {
-                                                        theme().primary
-                                                    } else {
-                                                        theme().border
-                                                    }
-                                                })
-                                        }),
-                                    )),
-                            )
-                            .child(
-                                view()
-                                    .gap_1()
-                                    .child(
-                                        text("Border Style")
-                                            .text_xs()
-                                            .text_color(move || theme().muted_foreground),
-                                    )
-                                    .child(view().flex_row().flex_wrap().gap_1().children(
-                                        SubtitleBorderStyle::ALL.into_iter().map(move |bs| {
-                                            ui_pill_toggle(
-                                                bs.display_name(),
-                                                move || {
-                                                    if store.settings.with(|s| {
-                                                        s.player.subtitle_style.border_style == bs
-                                                    }) {
-                                                        PillState::Selected
-                                                    } else {
-                                                        PillState::Inactive
-                                                    }
-                                                },
-                                                move || store.set_subtitle_border_style(bs),
-                                            )
-                                        }),
-                                    )),
-                            ),
-                    )
-                    // 12 Precision Subtitle Studio Sliders
-                    .child(
-                        view()
-                            .gap_2()
-                            .child(filter_slider_row(
-                                "Font Size",
-                                move || {
-                                    SharedString::from(format!(
-                                        "{} pt",
-                                        store.settings.with(|s| s.player.subtitle_style.font_size)
-                                    ))
-                                },
-                                move || {
-                                    f64::from(
-                                        store.settings.with(|s| s.player.subtitle_style.font_size),
-                                    )
-                                },
-                                16.0,
-                                96.0,
-                                1.0,
-                                move |v| {
-                                    let sz = (v.round() as u16).clamp(16, 96);
-                                    store.update_subtitle_style(|st| st.font_size = sz);
-                                },
-                            ))
-                            .child(filter_slider_row(
-                                "Caption Scale",
-                                move || {
-                                    SharedString::from(format!(
-                                        "{}%",
-                                        store
-                                            .settings
-                                            .with(|s| s.player.caption_font_scale_percent)
-                                    ))
-                                },
-                                move || {
-                                    f64::from(
-                                        store
-                                            .settings
-                                            .with(|s| s.player.caption_font_scale_percent),
-                                    )
-                                },
-                                50.0,
-                                300.0,
-                                10.0,
-                                move |v| {
-                                    let pct = (v.round() as u16).clamp(50, 300);
-                                    store.update_settings(|s| {
-                                        s.player.caption_font_scale_percent = pct;
-                                    });
-                                },
-                            ))
-                            .child(filter_slider_row(
-                                "Outline Width",
-                                move || {
-                                    SharedString::from(format!(
-                                        "{:.1} px",
-                                        store
-                                            .settings
-                                            .with(|s| s.player.subtitle_style.border_size)
-                                    ))
-                                },
-                                move || {
-                                    f64::from(
-                                        store
-                                            .settings
-                                            .with(|s| s.player.subtitle_style.border_size),
-                                    )
-                                },
-                                0.0,
-                                8.0,
-                                0.2,
-                                move |v| {
-                                    let w = (v as f32).clamp(0.0, 8.0);
-                                    store.update_subtitle_style(|st| st.border_size = w);
-                                },
-                            ))
-                            .child(filter_slider_row(
-                                "Shadow Depth",
-                                move || {
-                                    SharedString::from(format!(
-                                        "{:.1} px",
-                                        store
-                                            .settings
-                                            .with(|s| s.player.subtitle_style.shadow_offset)
-                                    ))
-                                },
-                                move || {
-                                    f64::from(
-                                        store
-                                            .settings
-                                            .with(|s| s.player.subtitle_style.shadow_offset),
-                                    )
-                                },
-                                0.0,
-                                8.0,
-                                0.2,
-                                move |v| {
-                                    let depth = (v as f32).clamp(0.0, 8.0);
-                                    store.update_subtitle_style(|st| st.shadow_offset = depth);
-                                },
-                            ))
-                            .child(filter_slider_row(
-                                "Shadow Opacity",
-                                move || {
-                                    SharedString::from(format!(
-                                        "{}%",
-                                        store
-                                            .settings
-                                            .with(|s| s.player.subtitle_style.shadow_opacity)
-                                    ))
-                                },
-                                move || {
-                                    f64::from(
-                                        store
-                                            .settings
-                                            .with(|s| s.player.subtitle_style.shadow_opacity),
-                                    )
-                                },
-                                0.0,
-                                100.0,
-                                5.0,
-                                move |v| {
-                                    let op = (v.round() as u8).clamp(0, 100);
-                                    store.update_subtitle_style(|st| st.shadow_opacity = op);
-                                },
-                            ))
-                            .child(filter_slider_row(
-                                "Edge Blur",
-                                move || {
-                                    SharedString::from(format!(
-                                        "{:.1}",
-                                        store.settings.with(|s| s.player.subtitle_style.blur)
-                                    ))
-                                },
-                                move || {
-                                    f64::from(store.settings.with(|s| s.player.subtitle_style.blur))
-                                },
-                                0.0,
-                                10.0,
-                                0.2,
-                                move |v| {
-                                    let blur = (v as f32).clamp(0.0, 10.0);
-                                    store.update_subtitle_style(|st| st.blur = blur);
-                                },
-                            ))
-                            .child(filter_slider_row(
-                                "Box Opacity",
-                                move || {
-                                    SharedString::from(format!(
-                                        "{}%",
-                                        store
-                                            .settings
-                                            .with(|s| s.player.subtitle_style.background_opacity)
-                                    ))
-                                },
-                                move || {
-                                    f64::from(
-                                        store
-                                            .settings
-                                            .with(|s| s.player.subtitle_style.background_opacity),
-                                    )
-                                },
-                                0.0,
-                                100.0,
-                                5.0,
-                                move |v| {
-                                    let pct = (v.round() as u8).clamp(0, 100);
-                                    store.update_settings(|s| {
-                                        s.player.subtitle_style.background_opacity = pct;
-                                        s.player.subtitle_style.preset =
-                                            SubtitleStylePreset::Custom;
-                                        s.player.caption_background_opacity = pct;
-                                    });
-                                },
-                            ))
-                            .child(filter_slider_row(
-                                "Letter Spacing",
-                                move || {
-                                    SharedString::from(format!(
-                                        "{:+.1}",
-                                        store
-                                            .settings
-                                            .with(|s| s.player.subtitle_style.letter_spacing)
-                                    ))
-                                },
-                                move || {
-                                    f64::from(
-                                        store
-                                            .settings
-                                            .with(|s| s.player.subtitle_style.letter_spacing),
-                                    )
-                                },
-                                -2.0,
-                                10.0,
-                                0.2,
-                                move |v| {
-                                    let ls = (v as f32).clamp(-2.0, 10.0);
-                                    store.update_subtitle_style(|st| st.letter_spacing = ls);
-                                },
-                            ))
-                            .child(filter_slider_row(
-                                "Vertical Position",
-                                move || {
-                                    SharedString::from(format!(
-                                        "{}%",
-                                        store
-                                            .settings
-                                            .with(|s| s.player.subtitle_style.vertical_pos_percent)
-                                    ))
-                                },
-                                move || {
-                                    f64::from(
-                                        store
-                                            .settings
-                                            .with(|s| s.player.subtitle_style.vertical_pos_percent),
-                                    )
-                                },
-                                0.0,
-                                100.0,
-                                1.0,
-                                move |v| {
-                                    let pos = (v.round() as u8).clamp(0, 100);
-                                    store.update_subtitle_style(|st| {
-                                        st.vertical_pos_percent = pos;
-                                    });
-                                },
-                            ))
-                            .child(filter_slider_row(
-                                "Secondary Dual Position",
-                                move || {
-                                    SharedString::from(format!(
-                                        "{}%",
-                                        store.settings.with(|s| s
-                                            .player
-                                            .subtitle_style
-                                            .secondary_pos_percent)
-                                    ))
-                                },
-                                move || {
-                                    f64::from(
-                                        store.settings.with(|s| {
+                                    .w_full(),
+                                )
+                                .child(
+                                    scroll()
+                                        .w_full()
+                                        .max_h(px(136.0))
+                                        .rounded_lg()
+                                        .overflow_hidden()
+                                        .border_1()
+                                        .border_color(move || theme().border)
+                                        .bg(move || theme().background)
+                                        .child(dynamic(move || {
+                                            let query =
+                                                sub_font_search.get().trim().to_ascii_lowercase();
+                                            let current = store.settings.with(|s| {
+                                                s.player.subtitle_style.font_family.clone()
+                                            });
+                                            let all = installed_fonts.get();
+                                            let mut list =
+                                                view().pl_2().pr(px(16.0)).py_2().gap_1();
+
+                                            let is_sys_default = current.is_none();
+                                            if query.is_empty() || "system default".contains(&query)
+                                            {
+                                                list = list.child(
+                                                    button()
+                                                        .on_press(move || {
+                                                            store.update_subtitle_style(|st| {
+                                                                st.font_family = None;
+                                                            });
+                                                        })
+                                                        .flex_row()
+                                                        .items_center()
+                                                        .justify_between()
+                                                        .w_full()
+                                                        .px_2()
+                                                        .py_1()
+                                                        .rounded_md()
+                                                        .bg(move || {
+                                                            if is_sys_default {
+                                                                theme().accent
+                                                            } else {
+                                                                AdaptiveColor::TRANSPARENT
+                                                            }
+                                                        })
+                                                        .hover(|s| s.bg(move || theme().accent))
+                                                        .child(
+                                                            text("System Default")
+                                                                .text_xs()
+                                                                .font_weight(FontWeight::MEDIUM)
+                                                                .text_color(move || {
+                                                                    theme().foreground
+                                                                }),
+                                                        )
+                                                        .child(is_sys_default.then(|| {
+                                                            ui_badge("Active", BadgeTone::Primary)
+                                                        })),
+                                                );
+                                            }
+
+                                            let mut shown = 0usize;
+                                            let max_visible =
+                                                if query.is_empty() { 100 } else { 200 };
+                                            for fam in &all {
+                                                if !query.is_empty()
+                                                    && !fam.to_ascii_lowercase().contains(&query)
+                                                {
+                                                    continue;
+                                                }
+                                                if shown >= max_visible {
+                                                    break;
+                                                }
+                                                shown += 1;
+                                                let is_selected = current
+                                                    .as_deref()
+                                                    .is_some_and(|c| c.eq_ignore_ascii_case(fam));
+                                                let fam_apply = fam.clone();
+                                                let fam_preview = SharedString::from(fam.clone());
+                                                list = list.child(
+                                                    button()
+                                                        .on_press(move || {
+                                                            let next = fam_apply.clone();
+                                                            store.update_subtitle_style(|st| {
+                                                                st.font_family = Some(next);
+                                                            });
+                                                        })
+                                                        .flex_row()
+                                                        .items_center()
+                                                        .justify_between()
+                                                        .w_full()
+                                                        .px_2()
+                                                        .py_1()
+                                                        .rounded_md()
+                                                        .bg(move || {
+                                                            if is_selected {
+                                                                theme().accent
+                                                            } else {
+                                                                AdaptiveColor::TRANSPARENT
+                                                            }
+                                                        })
+                                                        .hover(|s| s.bg(move || theme().accent))
+                                                        .child(
+                                                            text(fam_preview.clone())
+                                                                .font_family(fam_preview)
+                                                                .text_xs()
+                                                                .text_color(move || {
+                                                                    theme().foreground
+                                                                }),
+                                                        )
+                                                        .child(is_selected.then(|| {
+                                                            ui_badge("Active", BadgeTone::Primary)
+                                                        })),
+                                                );
+                                            }
+
+                                            if shown == 0 && !query.is_empty() {
+                                                list = list.child(
+                                                    text("No installed font matched. Press Enter above to apply the typed font name.")
+                                                        .text_xs()
+                                                        .px_2()
+                                                        .py_1()
+                                                        .text_color(move || {
+                                                            theme().muted_foreground
+                                                        }),
+                                                );
+                                            }
+
+                                            list
+                                        })),
+                                ),
+                        )
+                        .child(ui_separator())
+                        // Typography & Styling Controls: Bold / Italic + Text/Outline/Box Colors + Border Style
+                        .child(
+                            view()
+                                .gap_2()
+                                .child(
+                                    text("Typography & Colors")
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(move || theme().muted_foreground),
+                                )
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
+                                        .child(
+                                            view()
+                                                .flex_row()
+                                                .items_center()
+                                                .gap_1()
+                                                .child(ui_pill_toggle(
+                                                    "Bold",
+                                                    move || {
+                                                        if store.settings.with(|s| {
+                                                            s.player.subtitle_style.bold
+                                                        }) {
+                                                            PillState::Selected
+                                                        } else {
+                                                            PillState::Inactive
+                                                        }
+                                                    },
+                                                    move || {
+                                                        store.update_subtitle_style(|st| {
+                                                            st.bold = !st.bold;
+                                                        });
+                                                    },
+                                                ))
+                                                .child(ui_pill_toggle(
+                                                    "Italic",
+                                                    move || {
+                                                        if store.settings.with(|s| {
+                                                            s.player.subtitle_style.italic
+                                                        }) {
+                                                            PillState::Selected
+                                                        } else {
+                                                            PillState::Inactive
+                                                        }
+                                                    },
+                                                    move || {
+                                                        store.update_subtitle_style(|st| {
+                                                            st.italic = !st.italic;
+                                                        });
+                                                    },
+                                                )),
+                                        )
+                                        .child(view().flex_row().items_center().gap_1().children(
+                                            text_swatches.into_iter().map(move |(name, hex)| {
+                                                let is_cur = move || {
+                                                    store.settings.with(|s| {
+                                                        s.player
+                                                            .subtitle_style
+                                                            .text_color_hex
+                                                            .eq_ignore_ascii_case(hex)
+                                                    })
+                                                };
+                                                button()
+                                                    .accessibility_label(SharedString::from(
+                                                        format!("Subtitle text color {name}"),
+                                                    ))
+                                                    .on_press(move || {
+                                                        store.update_subtitle_style(|st| {
+                                                            st.text_color_hex = hex.to_owned();
+                                                        });
+                                                    })
+                                                    .w(px(22.0))
+                                                    .h(px(22.0))
+                                                    .rounded_full()
+                                                    .bg(adaptive_color_from_hex(hex, 1.0))
+                                                    .border_2()
+                                                    .border_color(move || {
+                                                        if is_cur() {
+                                                            theme().primary
+                                                        } else {
+                                                            theme().border
+                                                        }
+                                                    })
+                                            }),
+                                        )),
+                                )
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
+                                        .child(
+                                            view()
+                                                .gap_1()
+                                                .child(
+                                                    text("Outline Color")
+                                                        .text_xs()
+                                                        .text_color(move || {
+                                                            theme().muted_foreground
+                                                        }),
+                                                )
+                                                .child(
+                                                    view().flex_row().items_center().gap_1().children(
+                                                        outline_swatches.into_iter().map(
+                                                            move |(name, hex)| {
+                                                                let is_cur = move || {
+                                                                    store.settings.with(|s| {
+                                                                        s.player
+                                                                            .subtitle_style
+                                                                            .border_color_hex
+                                                                            .eq_ignore_ascii_case(
+                                                                                hex,
+                                                                            )
+                                                                    })
+                                                                };
+                                                                button()
+                                                                    .accessibility_label(
+                                                                        SharedString::from(format!(
+                                                                            "Subtitle outline color {name}"
+                                                                        )),
+                                                                    )
+                                                                    .on_press(move || {
+                                                                        store.update_subtitle_style(
+                                                                            |st| {
+                                                                                st.border_color_hex =
+                                                                                    hex.to_owned();
+                                                                            },
+                                                                        );
+                                                                    })
+                                                                    .w(px(20.0))
+                                                                    .h(px(20.0))
+                                                                    .rounded_full()
+                                                                    .bg(adaptive_color_from_hex(
+                                                                        hex, 1.0,
+                                                                    ))
+                                                                    .border_2()
+                                                                    .border_color(move || {
+                                                                        if is_cur() {
+                                                                            theme().primary
+                                                                        } else {
+                                                                            theme().border
+                                                                        }
+                                                                    })
+                                                            },
+                                                        ),
+                                                    ),
+                                                ),
+                                        )
+                                        .child(
+                                            view()
+                                                .gap_1()
+                                                .child(
+                                                    text("Box Color")
+                                                        .text_xs()
+                                                        .text_color(move || {
+                                                            theme().muted_foreground
+                                                        }),
+                                                )
+                                                .child(
+                                                    view().flex_row().items_center().gap_1().children(
+                                                        box_swatches.into_iter().map(
+                                                            move |(name, hex)| {
+                                                                let is_cur = move || {
+                                                                    store.settings.with(|s| {
+                                                                        s.player
+                                                                            .subtitle_style
+                                                                            .background_color_hex
+                                                                            .eq_ignore_ascii_case(
+                                                                                hex,
+                                                                            )
+                                                                    })
+                                                                };
+                                                                button()
+                                                                    .accessibility_label(
+                                                                        SharedString::from(format!(
+                                                                            "Subtitle box color {name}"
+                                                                        )),
+                                                                    )
+                                                                    .on_press(move || {
+                                                                        store.update_subtitle_style(
+                                                                            |st| {
+                                                                                st.background_color_hex =
+                                                                                    hex.to_owned();
+                                                                            },
+                                                                        );
+                                                                    })
+                                                                    .w(px(20.0))
+                                                                    .h(px(20.0))
+                                                                    .rounded_full()
+                                                                    .bg(adaptive_color_from_hex(
+                                                                        hex, 1.0,
+                                                                    ))
+                                                                    .border_2()
+                                                                    .border_color(move || {
+                                                                        if is_cur() {
+                                                                            theme().primary
+                                                                        } else {
+                                                                            theme().border
+                                                                        }
+                                                                    })
+                                                            },
+                                                        ),
+                                                    ),
+                                                ),
+                                        ),
+                                )
+                                .child(
+                                    view()
+                                        .gap_1()
+                                        .child(
+                                            text("Border Style")
+                                                .text_xs()
+                                                .text_color(move || theme().muted_foreground),
+                                        )
+                                        .child(view().flex_row().flex_wrap().gap_1().children(
+                                            SubtitleBorderStyle::ALL.into_iter().map(move |bs| {
+                                                ui_pill_toggle(
+                                                    bs.display_name(),
+                                                    move || {
+                                                        if store.settings.with(|s| {
+                                                            s.player.subtitle_style.border_style
+                                                                == bs
+                                                        }) {
+                                                            PillState::Selected
+                                                        } else {
+                                                            PillState::Inactive
+                                                        }
+                                                    },
+                                                    move || store.set_subtitle_border_style(bs),
+                                                )
+                                            }),
+                                        )),
+                                ),
+                        )
+                        // 14 Precision Subtitle Studio Sliders
+                        .child(
+                            view()
+                                .gap_2()
+                                .child(filter_slider_row(
+                                    "Font Size",
+                                    move || {
+                                        SharedString::from(format!(
+                                            "{} pt",
+                                            store
+                                                .settings
+                                                .with(|s| s.player.subtitle_style.font_size)
+                                        ))
+                                    },
+                                    move || {
+                                        f64::from(
+                                            store
+                                                .settings
+                                                .with(|s| s.player.subtitle_style.font_size),
+                                        )
+                                    },
+                                    16.0,
+                                    96.0,
+                                    1.0,
+                                    move |v| {
+                                        let sz = (v.round() as u16).clamp(16, 96);
+                                        store.update_subtitle_style(|st| st.font_size = sz);
+                                    },
+                                ))
+                                .child(filter_slider_row(
+                                    "Caption Scale",
+                                    move || {
+                                        SharedString::from(format!(
+                                            "{}%",
+                                            store
+                                                .settings
+                                                .with(|s| s.player.caption_font_scale_percent)
+                                        ))
+                                    },
+                                    move || {
+                                        f64::from(
+                                            store
+                                                .settings
+                                                .with(|s| s.player.caption_font_scale_percent),
+                                        )
+                                    },
+                                    50.0,
+                                    300.0,
+                                    10.0,
+                                    move |v| {
+                                        let pct = (v.round() as u16).clamp(50, 300);
+                                        store.update_settings(|s| {
+                                            s.player.caption_font_scale_percent = pct;
+                                        });
+                                    },
+                                ))
+                                .child(filter_slider_row(
+                                    "Text Opacity",
+                                    move || {
+                                        SharedString::from(format!(
+                                            "{}%",
+                                            store
+                                                .settings
+                                                .with(|s| s.player.subtitle_style.text_opacity)
+                                        ))
+                                    },
+                                    move || {
+                                        f64::from(
+                                            store
+                                                .settings
+                                                .with(|s| s.player.subtitle_style.text_opacity),
+                                        )
+                                    },
+                                    20.0,
+                                    100.0,
+                                    5.0,
+                                    move |v| {
+                                        let op = (v.round() as u8).clamp(20, 100);
+                                        store.update_subtitle_style(|st| st.text_opacity = op);
+                                    },
+                                ))
+                                .child(filter_slider_row(
+                                    "Outline Width",
+                                    move || {
+                                        SharedString::from(format!(
+                                            "{:.1} px",
+                                            store
+                                                .settings
+                                                .with(|s| s.player.subtitle_style.border_size)
+                                        ))
+                                    },
+                                    move || {
+                                        f64::from(
+                                            store
+                                                .settings
+                                                .with(|s| s.player.subtitle_style.border_size),
+                                        )
+                                    },
+                                    0.0,
+                                    8.0,
+                                    0.2,
+                                    move |v| {
+                                        let w = (v as f32).clamp(0.0, 8.0);
+                                        store.update_subtitle_style(|st| st.border_size = w);
+                                    },
+                                ))
+                                .child(filter_slider_row(
+                                    "Outline Opacity",
+                                    move || {
+                                        SharedString::from(format!(
+                                            "{}%",
+                                            store
+                                                .settings
+                                                .with(|s| s.player.subtitle_style.border_opacity)
+                                        ))
+                                    },
+                                    move || {
+                                        f64::from(
+                                            store
+                                                .settings
+                                                .with(|s| s.player.subtitle_style.border_opacity),
+                                        )
+                                    },
+                                    0.0,
+                                    100.0,
+                                    5.0,
+                                    move |v| {
+                                        let op = (v.round() as u8).clamp(0, 100);
+                                        store.update_subtitle_style(|st| st.border_opacity = op);
+                                    },
+                                ))
+                                .child(filter_slider_row(
+                                    "Shadow Depth",
+                                    move || {
+                                        SharedString::from(format!(
+                                            "{:.1} px",
+                                            store
+                                                .settings
+                                                .with(|s| s.player.subtitle_style.shadow_offset)
+                                        ))
+                                    },
+                                    move || {
+                                        f64::from(
+                                            store
+                                                .settings
+                                                .with(|s| s.player.subtitle_style.shadow_offset),
+                                        )
+                                    },
+                                    0.0,
+                                    8.0,
+                                    0.2,
+                                    move |v| {
+                                        let depth = (v as f32).clamp(0.0, 8.0);
+                                        store.update_subtitle_style(|st| st.shadow_offset = depth);
+                                    },
+                                ))
+                                .child(filter_slider_row(
+                                    "Shadow Opacity",
+                                    move || {
+                                        SharedString::from(format!(
+                                            "{}%",
+                                            store
+                                                .settings
+                                                .with(|s| s.player.subtitle_style.shadow_opacity)
+                                        ))
+                                    },
+                                    move || {
+                                        f64::from(
+                                            store
+                                                .settings
+                                                .with(|s| s.player.subtitle_style.shadow_opacity),
+                                        )
+                                    },
+                                    0.0,
+                                    100.0,
+                                    5.0,
+                                    move |v| {
+                                        let op = (v.round() as u8).clamp(0, 100);
+                                        store.update_subtitle_style(|st| st.shadow_opacity = op);
+                                    },
+                                ))
+                                .child(filter_slider_row(
+                                    "Edge Blur",
+                                    move || {
+                                        SharedString::from(format!(
+                                            "{:.1}",
+                                            store.settings.with(|s| s.player.subtitle_style.blur)
+                                        ))
+                                    },
+                                    move || {
+                                        f64::from(
+                                            store.settings.with(|s| s.player.subtitle_style.blur),
+                                        )
+                                    },
+                                    0.0,
+                                    10.0,
+                                    0.2,
+                                    move |v| {
+                                        let blur = (v as f32).clamp(0.0, 10.0);
+                                        store.update_subtitle_style(|st| st.blur = blur);
+                                    },
+                                ))
+                                .child(filter_slider_row(
+                                    "Box Opacity",
+                                    move || {
+                                        SharedString::from(format!(
+                                            "{}%",
+                                            store.settings.with(|s| {
+                                                s.player.subtitle_style.background_opacity
+                                            })
+                                        ))
+                                    },
+                                    move || {
+                                        f64::from(store.settings.with(|s| {
+                                            s.player.subtitle_style.background_opacity
+                                        }))
+                                    },
+                                    0.0,
+                                    100.0,
+                                    5.0,
+                                    move |v| {
+                                        let pct = (v.round() as u8).clamp(0, 100);
+                                        store.set_subtitle_background_opacity(pct);
+                                    },
+                                ))
+                                .child(filter_slider_row(
+                                    "Letter Spacing",
+                                    move || {
+                                        SharedString::from(format!(
+                                            "{:+.1}",
+                                            store
+                                                .settings
+                                                .with(|s| s.player.subtitle_style.letter_spacing)
+                                        ))
+                                    },
+                                    move || {
+                                        f64::from(
+                                            store
+                                                .settings
+                                                .with(|s| s.player.subtitle_style.letter_spacing),
+                                        )
+                                    },
+                                    -2.0,
+                                    10.0,
+                                    0.2,
+                                    move |v| {
+                                        let ls = (v as f32).clamp(-2.0, 10.0);
+                                        store.update_subtitle_style(|st| st.letter_spacing = ls);
+                                    },
+                                ))
+                                .child(filter_slider_row(
+                                    "Vertical Position",
+                                    move || {
+                                        SharedString::from(format!(
+                                            "{}%",
+                                            store.settings.with(|s| {
+                                                s.player.subtitle_style.vertical_pos_percent
+                                            })
+                                        ))
+                                    },
+                                    move || {
+                                        f64::from(store.settings.with(|s| {
+                                            s.player.subtitle_style.vertical_pos_percent
+                                        }))
+                                    },
+                                    0.0,
+                                    100.0,
+                                    1.0,
+                                    move |v| {
+                                        let pos = (v.round() as u8).clamp(0, 100);
+                                        store.update_subtitle_style(|st| {
+                                            st.vertical_pos_percent = pos;
+                                        });
+                                    },
+                                ))
+                                .child(filter_slider_row(
+                                    "Secondary Dual Position",
+                                    move || {
+                                        SharedString::from(format!(
+                                            "{}%",
+                                            store.settings.with(|s| {
+                                                s.player.subtitle_style.secondary_pos_percent
+                                            })
+                                        ))
+                                    },
+                                    move || {
+                                        f64::from(store.settings.with(|s| {
                                             s.player.subtitle_style.secondary_pos_percent
-                                        }),
-                                    )
-                                },
-                                0.0,
-                                100.0,
-                                1.0,
-                                move |v| {
-                                    let pos = (v.round() as u8).clamp(0, 100);
-                                    store.update_subtitle_style(|st| {
-                                        st.secondary_pos_percent = pos;
-                                    });
-                                },
-                            ))
-                            .child(filter_slider_row(
-                                "Margin X",
-                                move || {
-                                    SharedString::from(format!(
-                                        "{} px",
-                                        store.settings.with(|s| s.player.subtitle_style.margin_x)
-                                    ))
-                                },
-                                move || {
-                                    f64::from(
-                                        store.settings.with(|s| s.player.subtitle_style.margin_x),
-                                    )
-                                },
-                                0.0,
-                                150.0,
-                                5.0,
-                                move |v| {
-                                    let mx = (v.round() as u16).clamp(0, 150);
-                                    store.update_subtitle_style(|st| st.margin_x = mx);
-                                },
-                            ))
-                            .child(filter_slider_row(
-                                "Margin Y",
-                                move || {
-                                    SharedString::from(format!(
-                                        "{} px",
-                                        store.settings.with(|s| s.player.subtitle_style.margin_y)
-                                    ))
-                                },
-                                move || {
-                                    f64::from(
-                                        store.settings.with(|s| s.player.subtitle_style.margin_y),
-                                    )
-                                },
-                                0.0,
-                                150.0,
-                                5.0,
-                                move |v| {
-                                    let my = (v.round() as u16).clamp(0, 150);
-                                    store.update_subtitle_style(|st| st.margin_y = my);
-                                },
-                            )),
-                    )
-                    .child(ui_separator())
-                    // Horizontal Alignment, ASS Override & Behavior Switches
-                    .child(
-                        view()
-                            .gap_2()
-                            .child(
-                                view()
-                                    .gap_1()
-                                    .child(
-                                        text("Horizontal Alignment")
-                                            .text_xs()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(move || theme().muted_foreground),
-                                    )
-                                    .child(view().flex_row().flex_wrap().gap_1().children(
-                                        SubtitleAlignX::ALL.into_iter().map(move |align| {
-                                            ui_pill_toggle(
-                                                align.display_name(),
-                                                move || {
-                                                    if store.settings.with(|s| {
-                                                        s.player.subtitle_style.align_x == align
-                                                    }) {
-                                                        PillState::Selected
-                                                    } else {
-                                                        PillState::Inactive
-                                                    }
-                                                },
-                                                move || store.set_subtitle_align_x(align),
-                                            )
-                                        }),
-                                    )),
-                            )
-                            .child(
-                                view()
-                                    .gap_1()
-                                    .child(
-                                        text("ASS / SSA Style Override")
-                                            .text_xs()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(move || theme().muted_foreground),
-                                    )
-                                    .child(view().flex_row().flex_wrap().gap_1().children(
-                                        SubtitleAssOverride::ALL.into_iter().map(move |mode| {
-                                            ui_pill_toggle(
-                                                mode.display_name(),
-                                                move || {
-                                                    if store.settings.with(|s| {
-                                                        s.player.subtitle_style.ass_override == mode
-                                                    }) {
-                                                        PillState::Selected
-                                                    } else {
-                                                        PillState::Inactive
-                                                    }
-                                                },
-                                                move || store.set_subtitle_ass_override(mode),
-                                            )
-                                        }),
-                                    )),
-                            )
-                            .child(ui_switch(
-                                move || {
-                                    store.settings.with(|s| s.player.subtitle_style.use_margins)
-                                },
-                                "Use Letterbox Margins",
-                                move |on| store.update_subtitle_style(|st| st.use_margins = on),
-                            ))
-                            .child(ui_switch(
-                                move || store.settings.with(|s| s.player.subtitle_style.fix_timing),
-                                "Auto-Fix Timing",
-                                move |on| store.update_subtitle_style(|st| st.fix_timing = on),
-                            )),
-                    ),
-            ),
+                                        }))
+                                    },
+                                    0.0,
+                                    100.0,
+                                    1.0,
+                                    move |v| {
+                                        let pos = (v.round() as u8).clamp(0, 100);
+                                        store.update_subtitle_style(|st| {
+                                            st.secondary_pos_percent = pos;
+                                        });
+                                    },
+                                ))
+                                .child(filter_slider_row(
+                                    "Margin X",
+                                    move || {
+                                        SharedString::from(format!(
+                                            "{} px",
+                                            store
+                                                .settings
+                                                .with(|s| s.player.subtitle_style.margin_x)
+                                        ))
+                                    },
+                                    move || {
+                                        f64::from(
+                                            store
+                                                .settings
+                                                .with(|s| s.player.subtitle_style.margin_x),
+                                        )
+                                    },
+                                    0.0,
+                                    150.0,
+                                    5.0,
+                                    move |v| {
+                                        let mx = (v.round() as u16).clamp(0, 150);
+                                        store.update_subtitle_style(|st| st.margin_x = mx);
+                                    },
+                                ))
+                                .child(filter_slider_row(
+                                    "Margin Y",
+                                    move || {
+                                        SharedString::from(format!(
+                                            "{} px",
+                                            store
+                                                .settings
+                                                .with(|s| s.player.subtitle_style.margin_y)
+                                        ))
+                                    },
+                                    move || {
+                                        f64::from(
+                                            store
+                                                .settings
+                                                .with(|s| s.player.subtitle_style.margin_y),
+                                        )
+                                    },
+                                    0.0,
+                                    150.0,
+                                    5.0,
+                                    move |v| {
+                                        let my = (v.round() as u16).clamp(0, 150);
+                                        store.update_subtitle_style(|st| st.margin_y = my);
+                                    },
+                                )),
+                        )
+                        .child(ui_separator())
+                        // Horizontal & Vertical Alignment, ASS Override & Behavior Switches
+                        .child(
+                            view()
+                                .gap_2()
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .flex_wrap()
+                                        .justify_between()
+                                        .gap_2()
+                                        .child(
+                                            view()
+                                                .gap_1()
+                                                .child(
+                                                    text("Horizontal Alignment")
+                                                        .text_xs()
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(move || {
+                                                            theme().muted_foreground
+                                                        }),
+                                                )
+                                                .child(view().flex_row().flex_wrap().gap_1().children(
+                                                    SubtitleAlignX::ALL.into_iter().map(
+                                                        move |align| {
+                                                            ui_pill_toggle(
+                                                                align.display_name(),
+                                                                move || {
+                                                                    if store.settings.with(|s| {
+                                                                        s.player
+                                                                            .subtitle_style
+                                                                            .align_x
+                                                                            == align
+                                                                    }) {
+                                                                        PillState::Selected
+                                                                    } else {
+                                                                        PillState::Inactive
+                                                                    }
+                                                                },
+                                                                move || {
+                                                                    store.set_subtitle_align_x(
+                                                                        align,
+                                                                    )
+                                                                },
+                                                            )
+                                                        },
+                                                    ),
+                                                )),
+                                        )
+                                        .child(
+                                            view()
+                                                .gap_1()
+                                                .child(
+                                                    text("Vertical Anchor")
+                                                        .text_xs()
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(move || {
+                                                            theme().muted_foreground
+                                                        }),
+                                                )
+                                                .child(view().flex_row().flex_wrap().gap_1().children(
+                                                    SubtitleAlignY::ALL.into_iter().map(
+                                                        move |align| {
+                                                            ui_pill_toggle(
+                                                                align.display_name(),
+                                                                move || {
+                                                                    if store.settings.with(|s| {
+                                                                        s.player
+                                                                            .subtitle_style
+                                                                            .align_y
+                                                                            == align
+                                                                    }) {
+                                                                        PillState::Selected
+                                                                    } else {
+                                                                        PillState::Inactive
+                                                                    }
+                                                                },
+                                                                move || {
+                                                                    store.set_subtitle_align_y(
+                                                                        align,
+                                                                    )
+                                                                },
+                                                            )
+                                                        },
+                                                    ),
+                                                )),
+                                        ),
+                                )
+                                .child(
+                                    view()
+                                        .gap_1()
+                                        .child(
+                                            text("ASS / SSA Style Override")
+                                                .text_xs()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(move || theme().muted_foreground),
+                                        )
+                                        .child(view().flex_row().flex_wrap().gap_1().children(
+                                            SubtitleAssOverride::ALL.into_iter().map(move |mode| {
+                                                ui_pill_toggle(
+                                                    mode.display_name(),
+                                                    move || {
+                                                        if store.settings.with(|s| {
+                                                            s.player.subtitle_style.ass_override
+                                                                == mode
+                                                        }) {
+                                                            PillState::Selected
+                                                        } else {
+                                                            PillState::Inactive
+                                                        }
+                                                    },
+                                                    move || store.set_subtitle_ass_override(mode),
+                                                )
+                                            }),
+                                        )),
+                                )
+                                .child(ui_switch(
+                                    move || {
+                                        store
+                                            .settings
+                                            .with(|s| s.player.subtitle_style.use_margins)
+                                    },
+                                    "Use Letterbox Margins",
+                                    move |on| {
+                                        store.update_subtitle_style(|st| st.use_margins = on)
+                                    },
+                                ))
+                                .child(ui_switch(
+                                    move || {
+                                        store
+                                            .settings
+                                            .with(|s| s.player.subtitle_style.fix_timing)
+                                    },
+                                    "Auto-Fix Timing",
+                                    move |on| {
+                                        store.update_subtitle_style(|st| st.fix_timing = on)
+                                    },
+                                )),
+                        ),
+                ),
         )
 }
 
@@ -4990,141 +5627,179 @@ fn render_sponsor_submit_popover(store: AppStore) -> View {
 
     view()
         .w(px(420.0))
-        .p(px(14.0))
-        .gap_3()
         .rounded(px(10.0))
+        .overflow_hidden()
         .border_1()
         .border_color(move || theme().border)
         .bg(move || theme().popover)
-        .child(popover_header(
-            store,
-            "SponsorBlock: Whitelist, Vote & Submit",
-        ))
-        .child(ui_switch(
-            move || {
-                cid_stored.with(|c| {
-                    store.channel_overrides.with(|map| {
-                        map.get(c.as_str())
-                            .is_some_and(|ov| ov.exclude_sponsorblock)
-                    })
-                })
-            },
-            "Exclude this channel from SponsorBlock",
-            move |_| store.toggle_channel_sponsorblock_whitelist(&cid_switch),
-        ))
-        .child(highlight_secs.map(|ts| {
-            ui_button(
-                format!(
-                    "Jump to Highlight ({})",
-                    format_duration(ts.max(0.0) as u64)
-                ),
-                ButtonVariant::Primary,
-                ControlSize::Sm,
-                move || store.jump_to_sponsor_highlight(),
-            )
-        }))
-        .child(ui_separator())
-        .child(
-            text("Loaded Segments (click timestamp to seek, vote to verify)")
-                .text_xs()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(move || theme().muted_foreground),
-        )
-        .child(scroll().max_h(px(136.0)).child(seg_list))
-        .child(ui_separator())
         .child(
             view()
-                .gap_2()
-                .child(
-                    text("Opt-In Submit New Segment")
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(move || theme().popover_foreground),
-                )
-                .child((!sb_enabled).then(|| {
-                    text("Enable SponsorBlock in Settings -> Enrichment to submit or vote.")
-                        .text_xs()
-                        .text_color(move || theme().muted_foreground)
-                }))
-                .child(view().flex_row().flex_wrap().gap_1().children(
-                    SponsorCategory::ALL.into_iter().map(move |cat| {
-                        ui_pill_toggle(
-                            sponsor_category_label(cat),
-                            move || {
-                                if store.sponsor_submit_category.get() == cat {
-                                    PillState::Selected
-                                } else {
-                                    PillState::Inactive
-                                }
-                            },
-                            move || store.sponsor_submit_category.set(cat),
-                        )
-                    }),
-                ))
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap_1()
-                        .child(
-                            ui_input(store.sponsor_submit_start, "Start (s)".to_owned(), |_| {})
-                                .flex_1(),
-                        )
-                        .child(ui_button(
-                            "Now",
-                            ButtonVariant::Ghost,
-                            ControlSize::Xs,
-                            move || {
-                                let pos = store.playback_pos_secs.get_untracked().max(0.0);
-                                store.sponsor_submit_start.set(format!("{pos:.1}"));
-                            },
-                        ))
-                        .child(
-                            ui_input(store.sponsor_submit_end, "End (s)".to_owned(), |_| {})
-                                .flex_1(),
-                        )
-                        .child(ui_button(
-                            "Now",
-                            ButtonVariant::Ghost,
-                            ControlSize::Xs,
-                            move || {
-                                let pos = store.playback_pos_secs.get_untracked().max(0.0);
-                                store.sponsor_submit_end.set(format!("{pos:.1}"));
-                            },
-                        )),
-                )
-                .child(
-                    view()
-                        .flex_row()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_2()
-                        .child(ui_button(
-                            "Submit Skip",
+                .w_full()
+                .px(px(14.0))
+                .pt(px(12.0))
+                .pb(px(10.0))
+                .child(popover_header(
+                    store,
+                    "SponsorBlock: Whitelist, Vote & Submit",
+                )),
+        )
+        .child(ui_separator())
+        .child(
+            scroll().w_full().max_h(px(460.0)).child(
+                view()
+                    .w_full()
+                    .pl(px(14.0))
+                    .pr(px(18.0))
+                    .pt(px(10.0))
+                    .pb(px(14.0))
+                    .gap_3()
+                    .child(ui_switch(
+                        move || {
+                            cid_stored.with(|c| {
+                                store.channel_overrides.with(|map| {
+                                    map.get(c.as_str())
+                                        .is_some_and(|ov| ov.exclude_sponsorblock)
+                                })
+                            })
+                        },
+                        "Exclude this channel from SponsorBlock",
+                        move |_| store.toggle_channel_sponsorblock_whitelist(&cid_switch),
+                    ))
+                    .child(highlight_secs.map(|ts| {
+                        ui_button(
+                            format!(
+                                "Jump to Highlight ({})",
+                                format_duration(ts.max(0.0) as u64)
+                            ),
                             ButtonVariant::Primary,
                             ControlSize::Sm,
-                            move || store.submit_sponsor_segment(SponsorSubmissionAction::Skip),
-                        ))
-                        .child(ui_button(
-                            "Submit Mute",
-                            ButtonVariant::Secondary,
-                            ControlSize::Sm,
-                            move || store.submit_sponsor_segment(SponsorSubmissionAction::Mute),
-                        ))
-                        .child(ui_button(
-                            "Submit Highlight",
-                            ButtonVariant::Outline,
-                            ControlSize::Sm,
-                            move || store.submit_sponsor_segment(SponsorSubmissionAction::Poi),
-                        )),
-                )
-                .child(dynamic(move || {
-                    store.sponsor_submit_status.get().map(|msg| {
-                        text(msg)
+                            move || store.jump_to_sponsor_highlight(),
+                        )
+                    }))
+                    .child(ui_separator())
+                    .child(
+                        text("Loaded Segments (click timestamp to seek, vote to verify)")
                             .text_xs()
-                            .text_color(move || theme().muted_foreground)
-                    })
-                })),
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(move || theme().muted_foreground),
+                    )
+                    .child(seg_list)
+                    .child(ui_separator())
+                    .child(
+                        view()
+                            .gap_2()
+                            .child(
+                                text("Opt-In Submit New Segment")
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(move || theme().popover_foreground),
+                            )
+                            .child((!sb_enabled).then(|| {
+                                text("Enable SponsorBlock in Settings -> Enrichment to submit or vote.")
+                                    .text_xs()
+                                    .text_color(move || theme().muted_foreground)
+                            }))
+                            .child(view().flex_row().flex_wrap().gap_1().children(
+                                SponsorCategory::ALL.into_iter().map(move |cat| {
+                                    ui_pill_toggle(
+                                        sponsor_category_label(cat),
+                                        move || {
+                                            if store.sponsor_submit_category.get() == cat {
+                                                PillState::Selected
+                                            } else {
+                                                PillState::Inactive
+                                            }
+                                        },
+                                        move || store.sponsor_submit_category.set(cat),
+                                    )
+                                }),
+                            ))
+                            .child(
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        ui_input(
+                                            store.sponsor_submit_start,
+                                            "Start (s)".to_owned(),
+                                            |_| {},
+                                        )
+                                        .flex_1(),
+                                    )
+                                    .child(ui_button(
+                                        "Now",
+                                        ButtonVariant::Ghost,
+                                        ControlSize::Xs,
+                                        move || {
+                                            let pos = store.playback_pos_secs.get_untracked().max(0.0);
+                                            store.sponsor_submit_start.set(format!("{pos:.1}"));
+                                        },
+                                    ))
+                                    .child(
+                                        ui_input(
+                                            store.sponsor_submit_end,
+                                            "End (s)".to_owned(),
+                                            |_| {},
+                                        )
+                                        .flex_1(),
+                                    )
+                                    .child(ui_button(
+                                        "Now",
+                                        ButtonVariant::Ghost,
+                                        ControlSize::Xs,
+                                        move || {
+                                            let pos = store.playback_pos_secs.get_untracked().max(0.0);
+                                            store.sponsor_submit_end.set(format!("{pos:.1}"));
+                                        },
+                                    )),
+                            )
+                            .child(
+                                view()
+                                    .flex_row()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(ui_button(
+                                        "Submit Skip",
+                                        ButtonVariant::Primary,
+                                        ControlSize::Sm,
+                                        move || {
+                                            store.submit_sponsor_segment(
+                                                SponsorSubmissionAction::Skip,
+                                            )
+                                        },
+                                    ))
+                                    .child(ui_button(
+                                        "Submit Mute",
+                                        ButtonVariant::Secondary,
+                                        ControlSize::Sm,
+                                        move || {
+                                            store.submit_sponsor_segment(
+                                                SponsorSubmissionAction::Mute,
+                                            )
+                                        },
+                                    ))
+                                    .child(ui_button(
+                                        "Submit Highlight",
+                                        ButtonVariant::Outline,
+                                        ControlSize::Sm,
+                                        move || {
+                                            store.submit_sponsor_segment(
+                                                SponsorSubmissionAction::Poi,
+                                            )
+                                        },
+                                    )),
+                            )
+                            .child(dynamic(move || {
+                                store.sponsor_submit_status.get().map(|msg| {
+                                    text(msg)
+                                        .text_xs()
+                                        .text_color(move || theme().muted_foreground)
+                                })
+                            })),
+                    ),
+            ),
         )
 }
 
@@ -5324,21 +5999,28 @@ const fn eq_band_label(hz: u16) -> &'static str {
 fn render_audio_boost_popover(store: AppStore) -> View {
     view()
         .w(px(390.0))
-        .p(px(14.0))
-        .gap_3()
         .rounded(px(10.0))
+        .overflow_hidden()
         .border_1()
         .border_color(move || theme().border)
         .bg(move || theme().popover)
-        // Header row: Title + Reset + Enabled switch
+        // Pinned Header row: Title + Reset + Enabled switch
         .child(
             view()
+                .w_full()
+                .px(px(14.0))
+                .pt(px(12.0))
+                .pb(px(10.0))
                 .flex_row()
                 .items_center()
                 .justify_between()
                 .gap_2()
                 .child(
                     text("Audio Booster & 10-Band EQ")
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .truncate()
+                        .number_of_lines(1u32)
                         .text_sm()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(move || theme().popover_foreground),
@@ -5348,6 +6030,7 @@ fn render_audio_boost_popover(store: AppStore) -> View {
                         .flex_row()
                         .items_center()
                         .gap_2()
+                        .flex_shrink_0()
                         .child(ui_button(
                             "Reset",
                             ButtonVariant::Ghost,
@@ -5369,12 +6052,17 @@ fn render_audio_boost_popover(store: AppStore) -> View {
                         )),
                 ),
         )
-        // Bounded scroll body containing Volume Boost, 10-Band EQ, Mono Downmix & Audio Sync
+        .child(ui_separator())
+        // Flush-right scroll body containing Volume Boost, 10-Band EQ, Mono Downmix & Audio Sync
         .child(
-            scroll().max_h(px(460.0)).child(
+            scroll().w_full().max_h(px(460.0)).child(
                 view()
+                    .w_full()
+                    .pl(px(14.0))
+                    .pr(px(18.0))
+                    .pt(px(10.0))
+                    .pb(px(14.0))
                     .gap_3()
-                    .pr_1()
                     // Hero gain readout with dB equivalent and WCAG-safe warning/high-gain badge
                     .child(
                         view()
@@ -5771,81 +6459,96 @@ fn render_video_filters_popover(store: AppStore) -> View {
 
     view()
         .w(px(390.0))
-        .p(px(14.0))
-        .gap_3()
         .rounded(px(10.0))
+        .overflow_hidden()
         .border_1()
         .border_color(move || theme().border)
         .bg(move || theme().popover)
-        // Header row: Title + Reset + Enabled switch
+        // Pinned Header + 6 Curated Presets
         .child(
             view()
-                .flex_row()
-                .items_center()
-                .justify_between()
+                .w_full()
+                .px(px(14.0))
+                .pt(px(12.0))
+                .pb(px(10.0))
                 .gap_2()
-                .child(
-                    text("Video Filters & Shaders")
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(move || theme().popover_foreground),
-                )
                 .child(
                     view()
                         .flex_row()
                         .items_center()
+                        .justify_between()
                         .gap_2()
-                        .child(ui_button(
-                            "Reset",
-                            ButtonVariant::Ghost,
-                            ControlSize::Xs,
-                            move || store.reset_video_filters(),
-                        ))
-                        .child(ui_switch(
-                            move || {
-                                store
-                                    .settings
-                                    .with(|s| s.player.enhancements.filters.enabled)
-                            },
-                            "Enabled",
-                            move |on| {
-                                store.update_settings(|s| {
-                                    s.player.enhancements.filters.enabled = on;
-                                });
-                            },
-                        )),
+                        .child(
+                            text("Video Filters & Shaders")
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .truncate()
+                                .number_of_lines(1u32)
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(move || theme().popover_foreground),
+                        )
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .flex_shrink_0()
+                                .child(ui_button(
+                                    "Reset",
+                                    ButtonVariant::Ghost,
+                                    ControlSize::Xs,
+                                    move || store.reset_video_filters(),
+                                ))
+                                .child(ui_switch(
+                                    move || {
+                                        store
+                                            .settings
+                                            .with(|s| s.player.enhancements.filters.enabled)
+                                    },
+                                    "Enabled",
+                                    move |on| {
+                                        store.update_settings(|s| {
+                                            s.player.enhancements.filters.enabled = on;
+                                        });
+                                    },
+                                )),
+                        ),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap_1()
+                        .children(presets.into_iter().map(move |(label, preset)| {
+                            ui_pill_toggle(
+                                label,
+                                move || {
+                                    if store
+                                        .settings
+                                        .with(|s| s.player.enhancements.filters.preset == preset)
+                                    {
+                                        PillState::Selected
+                                    } else {
+                                        PillState::Inactive
+                                    }
+                                },
+                                move || store.apply_filter_preset(preset),
+                            )
+                        })),
                 ),
         )
-        // 6 Curated Presets
-        .child(
-            view()
-                .flex_row()
-                .flex_wrap()
-                .gap_1()
-                .children(presets.into_iter().map(move |(label, preset)| {
-                    ui_pill_toggle(
-                        label,
-                        move || {
-                            if store
-                                .settings
-                                .with(|s| s.player.enhancements.filters.preset == preset)
-                            {
-                                PillState::Selected
-                            } else {
-                                PillState::Inactive
-                            }
-                        },
-                        move || store.apply_filter_preset(preset),
-                    )
-                })),
-        )
         .child(ui_separator())
-        // 8 Live Sliders + HDR Tone-Mapping, Debanding & Upscaling Shaders inside bounded scroll list
+        // Flush-right scroll body: 8 Live Sliders + HDR Tone-Mapping, Debanding & Upscaling Shaders
         .child(
-            scroll().max_h(px(380.0)).child(
+            scroll().w_full().max_h(px(380.0)).child(
                 view()
+                    .w_full()
+                    .pl(px(14.0))
+                    .pr(px(18.0))
+                    .pt(px(10.0))
+                    .pb(px(14.0))
                     .gap_2()
-                    .pr_1()
                     .child(filter_slider_row(
                         "Brightness",
                         move || {
@@ -11557,47 +12260,69 @@ fn render_cinema_modern_drawer(
 
         view()
             .w_full()
-            .p_3()
-            .gap_2()
             .rounded_xl()
+            .overflow_hidden()
             .border_1()
             .border_color(move || theme().border)
             .bg(move || theme().card)
             .child(
                 view()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
+                    .w_full()
+                    .px_3()
+                    .pt_3()
+                    .pb_2()
                     .gap_2()
                     .child(
-                        text(move || store.tr("drawer.in_this_video"))
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(move || theme().card_foreground),
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                text(move || store.tr("drawer.in_this_video"))
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .truncate()
+                                    .number_of_lines(1u32)
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(move || theme().card_foreground),
+                            )
+                            .child(ui_borderless_icon_tooltip_button(
+                                IconId::CloseSmall,
+                                "Collapse panel",
+                                || false,
+                                false,
+                                palette_fn,
+                                move || ui_state.in_video_card_open.set(false),
+                            )),
                     )
-                    .child(ui_borderless_icon_tooltip_button(
-                        IconId::CloseSmall,
-                        "Collapse panel",
-                        || false,
-                        false,
-                        palette_fn,
-                        move || ui_state.in_video_card_open.set(false),
-                    )),
+                    .child(
+                        view()
+                            .w_full()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                show_chapters
+                                    .then(|| tab_btn("Chapters", ModernInVideoTab::Chapters)),
+                            )
+                            .child(tab_btn("Transcript", ModernInVideoTab::Transcript))
+                            .child(tab_btn("Notes", ModernInVideoTab::Notes))
+                            .child(show_chat.then(|| tab_btn("Chat", ModernInVideoTab::LiveChat)))
+                            .child(
+                                show_comments
+                                    .then(|| tab_btn("Comments", ModernInVideoTab::Comments)),
+                            ),
+                    ),
             )
             .child(
-                view()
+                scroll()
                     .w_full()
-                    .flex_row()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_1()
-                    .child(show_chapters.then(|| tab_btn("Chapters", ModernInVideoTab::Chapters)))
-                    .child(tab_btn("Transcript", ModernInVideoTab::Transcript))
-                    .child(tab_btn("Notes", ModernInVideoTab::Notes))
-                    .child(show_chat.then(|| tab_btn("Chat", ModernInVideoTab::LiveChat)))
-                    .child(show_comments.then(|| tab_btn("Comments", ModernInVideoTab::Comments))),
+                    .max_h(px(360.0))
+                    .child(view().w_full().pl_3().pr(px(16.0)).pb_3().child(body)),
             )
-            .child(scroll().max_h(px(360.0)).child(body))
     };
 
     view()
@@ -11793,14 +12518,17 @@ fn render_modern_queue_card(
 
     view()
         .w_full()
-        .p_3()
-        .gap_2()
         .rounded_xl()
+        .overflow_hidden()
         .border_1()
         .border_color(move || theme().border)
         .bg(move || theme().card)
         .child(
             view()
+                .w_full()
+                .px_3()
+                .pt_3()
+                .pb_2()
                 .flex_row()
                 .items_center()
                 .justify_between()
@@ -11851,7 +12579,12 @@ fn render_modern_queue_card(
                         )),
                 ),
         )
-        .child(scroll().max_h(px(280.0)).child(list))
+        .child(
+            scroll()
+                .w_full()
+                .max_h(px(280.0))
+                .child(view().w_full().pl_3().pr(px(16.0)).pb_3().child(list)),
+        )
 }
 
 /// Filterable Related recommendations stream (`All`, `From <Channel>`, `Related`) with

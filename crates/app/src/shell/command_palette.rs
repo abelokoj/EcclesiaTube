@@ -85,9 +85,9 @@ pub(crate) fn command_palette(store: AppStore) -> impl IntoElement {
                                             .text_sm()
                                             .text_color(move || theme().popover_foreground)
                                     })
-                                    .list_style(|s| s.max_h(px(360.0)).p_2())
+                                    .list_style(|s| s.max_h(px(360.0)).py_2())
                                     .group_style(|s| {
-                                        s.px_2()
+                                        s.px_3()
                                             .py_1()
                                             .text_xs()
                                             .font_weight(FontWeight::SEMIBOLD)
@@ -102,7 +102,8 @@ pub(crate) fn command_palette(store: AppStore) -> impl IntoElement {
                                             .items_center()
                                             .justify_between()
                                             .w_full()
-                                            .px_2()
+                                            .pl_3()
+                                            .pr(px(18.0))
                                             .py_2()
                                             .rounded(move || theme().radius)
                                             .text_sm()
@@ -390,6 +391,16 @@ fn build_command_items(store: AppStore) -> Vec<CommandItem> {
             ThemeFamily::CinemaDark,
         ),
         (
+            "theme.quiet-light",
+            "Theme: Quiet Light",
+            ThemeFamily::QuietLight,
+        ),
+        (
+            "theme.quiet-dark",
+            "Theme: Quiet Dark",
+            ThemeFamily::QuietDark,
+        ),
+        (
             "theme.oled-black",
             "Theme: OLED Pure Black",
             ThemeFamily::OledBlack,
@@ -568,6 +579,8 @@ fn dispatch_command(store: AppStore, id: &str) {
         "layout.toggle" => store.toggle_ui_layout_style(),
         "theme.studio-light" => store.set_theme_family(ThemeFamily::StudioLight),
         "theme.cinema-dark" => store.set_theme_family(ThemeFamily::CinemaDark),
+        "theme.quiet-light" => store.set_theme_family(ThemeFamily::QuietLight),
+        "theme.quiet-dark" => store.set_theme_family(ThemeFamily::QuietDark),
         "theme.oled-black" => store.set_theme_family(ThemeFamily::OledBlack),
         "theme.warm-paper" => store.set_theme_family(ThemeFamily::WarmPaper),
         "theme.midnight-slate" => store.set_theme_family(ThemeFamily::MidnightSlate),

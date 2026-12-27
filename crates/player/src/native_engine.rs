@@ -28,8 +28,8 @@ use std::time::{Duration, Instant};
 use ecclesia_tube_core::{
     AbLoopRange, AudioEnhancementSettings, AudioEqualizerSettings, AutoplayPolicy, CaptionTrack,
     HdrToneMappingMode, PlaybackState, PlayerError, PlayerSettings, ScreenshotFormat,
-    StreamFormatMode, StreamManifest, SubtitleStyleSettings, VideoFilterSettings,
-    VideoQualityShaderSettings, VideoTransformSettings,
+    StreamFormatMode, StreamManifest, SubtitleBorderStyle, SubtitleStyleSettings,
+    VideoFilterSettings, VideoQualityShaderSettings, VideoTransformSettings,
 };
 use libloading::Library;
 use serde::{Deserialize, Serialize};
@@ -38,10 +38,10 @@ use crate::PlayerCoordinatorError;
 use crate::mpv::{
     MAX_PLAYBACK_RATE, MAX_VOLUME_BOOST, MIN_PLAYBACK_RATE, MIN_VOLUME_BOOST, MPV_API_VERSION_MIN,
     MpvTrackEntry, build_mpv_audio_filter_chain_with_eq, build_mpv_video_filter_chain_with_shaders,
-    check_mpv_rc, discover_libmpv_candidates, find_matching_sub_track_id,
-    find_newly_added_sub_track_id, format_glsl_shaders_list, format_mpv_argb_hex,
-    map_filter_multiplier_to_mpv, map_hue_deg_to_mpv, normalize_mpv_hex_color, to_cstring,
-    validate_subtitle_extension,
+    check_mpv_rc, default_mpv_subtitle_font, discover_libmpv_candidates,
+    find_matching_sub_track_id, find_newly_added_sub_track_id, format_glsl_shaders_list,
+    format_mpv_argb_hex, map_filter_multiplier_to_mpv, map_hue_deg_to_mpv, normalize_mpv_hex_color,
+    normalize_mpv_subtitle_url, to_cstring, validate_subtitle_extension,
 };
 use crate::stream_proxy::StreamProxy;
 use crate::telemetry::select_media_streams_with_prefs;
@@ -323,6 +323,8 @@ pub struct NativePlaybackTelemetry {
     pub dropped_frames: u64,
     /// Ahead demuxer cache duration in seconds.
     pub cache_duration_secs: Option<f64>,
+    /// Active native `libmpv` subtitle track ID (`sid > 0`) while `sub-visibility` is enabled.
+    pub active_sub_track_id: Option<i64>,
     /// Last playback error message, if any.
     pub error: Option<String>,
 }
@@ -348,6 +350,7 @@ impl Default for NativePlaybackTelemetry {
             fps: None,
             dropped_frames: 0,
             cache_duration_secs: None,
+            active_sub_track_id: None,
             error: None,
         }
     }
@@ -822,6 +825,12 @@ impl MpvRenderSession {
         for &(k, v) in optional_opts {
             if let Err(err) = set_option_raw(&lib, handle, k, v) {
                 log::debug!("libmpv option `{k}={v}` skipped: {err}");
+            }
+        }
+        #[cfg(target_os = "windows")]
+        {
+            if let Err(err) = set_option_raw(&lib, handle, "sub-font-provider", "directwrite") {
+                log::debug!("libmpv option `sub-font-provider=directwrite` skipped: {err}");
             }
         }
         if let Some(proxy) = proxy_url.map(str::trim).filter(|p| !p.is_empty())
@@ -2758,10 +2767,19 @@ impl MpvRenderEngine {
     ) -> Result<(), PlayerError> {
         let clamped_scale = scale_percent.clamp(50, 300);
         let mut guard = self.lock_inner()?;
+        let needs_track_refresh = guard.subtitle_style.font_family != style.font_family
+            || guard.subtitle_style.bold != style.bold
+            || guard.subtitle_style.italic != style.italic
+            || guard.subtitle_style.border_style != style.border_style
+            || guard.subtitle_style.ass_override != style.ass_override
+            || (guard.subtitle_style.background_opacity == 0) != (style.background_opacity == 0);
         guard.subtitle_style = style.clone();
         guard.caption_font_scale_pct = clamped_scale;
         if let Some(sess) = guard.session.as_ref() {
             apply_subtitle_style(sess, style, clamped_scale);
+            if needs_track_refresh {
+                refresh_active_sub_tracks(sess);
+            }
         }
         drop(guard);
         self.signal.signal_force_rerender();
@@ -3006,37 +3024,75 @@ impl MpvRenderEngine {
         Ok(())
     }
 
-    /// Shows or hides rendered subtitles (`sub-visibility`).
+    /// Shows or hides rendered subtitles (`sub-visibility`), immediately repainting paused frames.
     ///
     /// # Errors
     /// Returns [`PlayerError`] if `libmpv` is unavailable or rejects the update.
     pub fn set_captions_visible(&self, visible: bool) -> Result<(), PlayerError> {
         let guard = self.lock_inner()?;
         let sess = require_session(&guard)?;
-        sess.set_property_flag("sub-visibility", visible)
+        let res = sess.set_property_flag("sub-visibility", visible);
+        if visible {
+            let has_sid = sess.get_property_i64("sid").is_some_and(|id| id > 0);
+            if !has_sid {
+                let _ = sess.set_property_string("sid", "auto");
+            }
+            apply_subtitle_style(sess, &guard.subtitle_style, guard.caption_font_scale_pct);
+        }
+        drop(guard);
+        self.signal.signal_force_rerender();
+        res
     }
 
-    /// Selects a loaded subtitle track by BCP-47 language code (`None` disables captions).
+    /// Selects a loaded subtitle track by BCP-47 language code (`None` disables captions),
+    /// attaching the normalized WebVTT URL on demand if not yet present in `track-list`.
     ///
     /// # Errors
     /// Returns [`PlayerError`] if `libmpv` is unavailable or rejects the update.
     pub fn select_caption(&self, language_code: Option<&str>) -> Result<(), PlayerError> {
         let guard = self.lock_inner()?;
         let sess = require_session(&guard)?;
-        let Some(code) = language_code else {
-            let _ = sess.set_property_flag("sub-visibility", false);
-            return sess.set_property_string("sid", "no");
+        let result = match language_code.map(str::trim).filter(|c| !c.is_empty()) {
+            None => {
+                let _ = sess.set_property_flag("sub-visibility", false);
+                sess.set_property_string("sid", "no")
+            }
+            Some(code) => {
+                let _ = sess.set_property_flag("sub-visibility", true);
+                let tracks = sess.query_tracks();
+                let res = if let Some(sid) =
+                    find_matching_sub_track_id(&tracks, &guard.current_captions, code)
+                {
+                    sess.set_property_string("sid", &sid)
+                } else if let Some(cap) = guard
+                    .current_captions
+                    .iter()
+                    .find(|c| c.language_code.eq_ignore_ascii_case(code))
+                {
+                    let norm_url = normalize_mpv_subtitle_url(&cap.url);
+                    if cap.language_code.trim().is_empty() {
+                        sess.run_command(&["sub-add", &norm_url, "select", &cap.label])
+                    } else {
+                        sess.run_command(&[
+                            "sub-add",
+                            &norm_url,
+                            "select",
+                            &cap.label,
+                            &cap.language_code,
+                        ])
+                    }
+                } else {
+                    let _ = sess.set_property_string("slang", code);
+                    sess.set_property_string("sid", "auto")
+                };
+                apply_subtitle_style(sess, &guard.subtitle_style, guard.caption_font_scale_pct);
+                refresh_active_sub_tracks(sess);
+                res
+            }
         };
-        let _ = sess.set_property_flag("sub-visibility", true);
-        if let Some(idx) = guard
-            .current_captions
-            .iter()
-            .position(|c| c.language_code.eq_ignore_ascii_case(code))
-        {
-            return sess.set_property_string("sid", &(idx + 1).to_string());
-        }
-        sess.set_property_string("slang", code)?;
-        sess.set_property_string("sid", "auto")
+        drop(guard);
+        self.signal.signal_force_rerender();
+        result
     }
 
     /// Selects or disables the simultaneous secondary subtitle track (`secondary-sid`) by BCP-47
@@ -3079,13 +3135,19 @@ impl MpvRenderEngine {
     /// # Errors
     /// Returns [`PlayerError`] if `libmpv` is unavailable or rejects `sub-add`.
     pub fn load_subtitle_url(&self, url: &str, title: Option<&str>) -> Result<(), PlayerError> {
+        let norm_url = normalize_mpv_subtitle_url(url);
         let guard = self.lock_inner()?;
         let sess = require_session(&guard)?;
         let _ = sess.set_property_flag("sub-visibility", true);
-        match title.map(str::trim).filter(|t| !t.is_empty()) {
-            Some(label) => sess.run_command(&["sub-add", url, "select", label]),
-            None => sess.run_command(&["sub-add", url, "select"]),
-        }
+        let res = match title.map(str::trim).filter(|t| !t.is_empty()) {
+            Some(label) => sess.run_command(&["sub-add", &norm_url, "select", label]),
+            None => sess.run_command(&["sub-add", &norm_url, "select"]),
+        };
+        apply_subtitle_style(sess, &guard.subtitle_style, guard.caption_font_scale_pct);
+        refresh_active_sub_tracks(sess);
+        drop(guard);
+        self.signal.signal_force_rerender();
+        res
     }
 
     /// Loads a subtitle URL via `sub-add <url> auto <title>` and selects the newly added track as
@@ -3099,7 +3161,7 @@ impl MpvRenderEngine {
         url: &str,
         title: Option<&str>,
     ) -> Result<(), PlayerError> {
-        let trimmed_url = url.trim();
+        let trimmed_url = normalize_mpv_subtitle_url(url);
         if trimmed_url.is_empty() {
             return Err(PlayerError::InvalidParameter(
                 "secondary subtitle URL must not be empty".to_owned(),
@@ -3114,18 +3176,19 @@ impl MpvRenderEngine {
             .map(|t| t.id)
             .collect();
         match title.map(str::trim).filter(|t| !t.is_empty()) {
-            Some(label) => sess.run_command(&["sub-add", trimmed_url, "auto", label])?,
-            None => sess.run_command(&["sub-add", trimmed_url, "auto"])?,
+            Some(label) => sess.run_command(&["sub-add", &trimmed_url, "auto", label])?,
+            None => sess.run_command(&["sub-add", &trimmed_url, "auto"])?,
         }
         let after_tracks = sess.query_tracks();
         let _ = sess.set_property_flag("secondary-sub-visibility", true);
         let result = if let Some(new_id) =
-            find_newly_added_sub_track_id(&before_ids, &after_tracks, trimmed_url)
+            find_newly_added_sub_track_id(&before_ids, &after_tracks, &trimmed_url)
         {
             sess.set_property_string("secondary-sid", &new_id.to_string())
         } else {
             sess.set_property_string("secondary-sid", "auto")
         };
+        apply_subtitle_style(sess, &guard.subtitle_style, guard.caption_font_scale_pct);
         drop(guard);
         self.signal.signal_force_rerender();
         result
@@ -3265,6 +3328,8 @@ impl MpvRenderEngine {
             current_captions,
             pending_captions_attach,
             secondary_caption_language,
+            subtitle_style,
+            caption_font_scale_pct,
             ..
         } = &mut *guard;
 
@@ -3296,19 +3361,27 @@ impl MpvRenderEngine {
                     if *pending_captions_attach {
                         *pending_captions_attach = false;
                         for cap in current_captions.iter() {
+                            let norm_url = normalize_mpv_subtitle_url(&cap.url);
                             if cap.language_code.trim().is_empty() {
                                 let _ =
-                                    sess.run_command(&["sub-add", &cap.url, "auto", &cap.label]);
+                                    sess.run_command(&["sub-add", &norm_url, "auto", &cap.label]);
                             } else {
                                 let _ = sess.run_command(&[
                                     "sub-add",
-                                    &cap.url,
+                                    &norm_url,
                                     "auto",
                                     &cap.label,
                                     &cap.language_code,
                                 ]);
                             }
                         }
+                        if sess.get_property_flag("sub-visibility") == Some(true)
+                            && !sess.get_property_i64("sid").is_some_and(|id| id > 0)
+                        {
+                            let _ = sess.set_property_string("sid", "auto");
+                        }
+                        apply_subtitle_style(sess, subtitle_style, *caption_font_scale_pct);
+                        refresh_active_sub_tracks(sess);
                     }
                     if let Some(sec_lang) = secondary_caption_language.as_deref() {
                         let tracks = sess.query_tracks();
@@ -3407,6 +3480,11 @@ impl MpvRenderEngine {
             .get_property_i64("frame-drop-count")
             .and_then(|v| u64::try_from(v).ok())
             .unwrap_or(0);
+        telemetry.active_sub_track_id = if sess.get_property_flag("sub-visibility") == Some(true) {
+            sess.get_property_i64("sid").filter(|&id| id > 0)
+        } else {
+            None
+        };
 
         telemetry.clone()
     }
@@ -3485,6 +3563,19 @@ struct RuntimeAudioCaptionPrefs<'a> {
     audio_device: Option<&'a str>,
 }
 
+fn refresh_active_sub_tracks(sess: &MpvRenderSession) {
+    if let Some(sid) = sess.get_property_i64("sid").filter(|&id| id > 0) {
+        let sid_str = sid.to_string();
+        let _ = sess.set_property_string("sid", "no");
+        let _ = sess.set_property_string("sid", &sid_str);
+    }
+    if let Some(sec_sid) = sess.get_property_i64("secondary-sid").filter(|&id| id > 0) {
+        let sec_str = sec_sid.to_string();
+        let _ = sess.set_property_string("secondary-sid", "no");
+        let _ = sess.set_property_string("secondary-sid", &sec_str);
+    }
+}
+
 fn apply_subtitle_style(
     sess: &MpvRenderSession,
     style: &SubtitleStyleSettings,
@@ -3495,7 +3586,7 @@ fn apply_subtitle_style(
         .as_deref()
         .map(str::trim)
         .filter(|f| !f.is_empty())
-        .unwrap_or("");
+        .unwrap_or_else(default_mpv_subtitle_font);
     let font_size = style.font_size.clamp(16, 96);
     let scale = scale_percent.clamp(50, 300);
     let text_color = format_mpv_argb_hex(&style.text_color_hex, style.text_opacity);
@@ -3515,16 +3606,10 @@ fn apply_subtitle_style(
     let _ = sess.set_property_string("sub-font", font);
     let _ = sess.set_property_i64("sub-font-size", i64::from(font_size));
     let _ = sess.set_property_f64("sub-scale", f64::from(scale) / 100.0);
-    let _ = sess.set_property_string("sub-bold", if style.bold { "yes" } else { "no" });
-    let _ = sess.set_property_string("sub-italic", if style.italic { "yes" } else { "no" });
+    let _ = sess.set_property_flag("sub-bold", style.bold);
+    let _ = sess.set_property_flag("sub-italic", style.italic);
     let _ = sess.set_property_string("sub-color", &text_color);
-    let _ = sess.set_property_string("sub-border-style", style.border_style.mpv_value());
-    let _ = sess.set_property_f64("sub-border-size", f64::from(border_size));
-    let _ = sess.set_property_string("sub-border-color", &border_color);
-    let _ = sess.set_property_f64("sub-shadow-offset", f64::from(shadow_offset));
-    let _ = sess.set_property_string("sub-shadow-color", &shadow_color);
     let _ = sess.set_property_f64("sub-blur", f64::from(blur));
-    let _ = sess.set_property_string("sub-back-color", &back_color);
     let _ = sess.set_property_f64("sub-spacing", f64::from(spacing));
     let _ = sess.set_property_string("sub-align-x", style.align_x.mpv_value());
     let _ = sess.set_property_string("sub-align-y", style.align_y.mpv_value());
@@ -3533,15 +3618,61 @@ fn apply_subtitle_style(
     let _ = sess.set_property_f64("secondary-sub-delay", f64::from(sec_delay) / 1000.0);
     let _ = sess.set_property_i64("sub-margin-x", i64::from(margin_x));
     let _ = sess.set_property_i64("sub-margin-y", i64::from(margin_y));
-    let _ = sess.set_property_string(
-        "sub-use-margins",
-        if style.use_margins { "yes" } else { "no" },
-    );
+    let _ = sess.set_property_flag("sub-use-margins", style.use_margins);
     let _ = sess.set_property_string("sub-ass-override", style.ass_override.mpv_value());
-    let _ = sess.set_property_string(
-        "sub-fix-timing",
-        if style.fix_timing { "yes" } else { "no" },
-    );
+    let _ = sess.set_property_flag("sub-fix-timing", style.fix_timing);
+
+    // `sub-shadow-color` and `sub-back-color` alias the same underlying `libmpv` field, and
+    // `sub-border-style` changes which property colors the outline vs. box fill. Configure them
+    // strictly by active border mode so drop shadows are never wiped out by a 0% box alpha.
+    match style.border_style {
+        SubtitleBorderStyle::OutlineAndShadow if style.background_opacity == 0 => {
+            let _ = sess.set_property_string("sub-border-style", "outline-and-shadow");
+            let _ = sess.set_property_f64("sub-border-size", f64::from(border_size));
+            let _ = sess.set_property_f64("sub-outline-size", f64::from(border_size));
+            let _ = sess.set_property_string("sub-border-color", &border_color);
+            let _ = sess.set_property_string("sub-outline-color", &border_color);
+            let _ = sess.set_property_f64("sub-shadow-offset", f64::from(shadow_offset));
+            let _ = sess.set_property_string("sub-shadow-color", &shadow_color);
+        }
+        SubtitleBorderStyle::OpaqueBox => {
+            let pad = border_size.max(3.0);
+            let _ = sess.set_property_string("sub-border-style", "opaque-box");
+            let _ = sess.set_property_f64("sub-border-size", f64::from(pad));
+            let _ = sess.set_property_f64("sub-outline-size", f64::from(pad));
+            let _ = sess.set_property_string("sub-border-color", &back_color);
+            let _ = sess.set_property_string("sub-outline-color", &back_color);
+            let _ = sess.set_property_f64("sub-shadow-offset", f64::from(shadow_offset));
+            let box_shadow = if shadow_offset > 0.05 && style.shadow_opacity > 0 {
+                shadow_color.as_str()
+            } else {
+                "#00000000"
+            };
+            let _ = sess.set_property_string("sub-back-color", box_shadow);
+        }
+        SubtitleBorderStyle::BackgroundBox | SubtitleBorderStyle::OutlineAndShadow => {
+            if sess
+                .set_property_string("sub-border-style", "background-box")
+                .is_ok()
+            {
+                let _ = sess.set_property_f64("sub-border-size", f64::from(border_size));
+                let _ = sess.set_property_f64("sub-outline-size", f64::from(border_size));
+                let _ = sess.set_property_string("sub-border-color", &border_color);
+                let _ = sess.set_property_string("sub-outline-color", &border_color);
+                let _ =
+                    sess.set_property_f64("sub-shadow-offset", f64::from(shadow_offset.max(3.0)));
+                let _ = sess.set_property_string("sub-back-color", &back_color);
+            } else {
+                let pad = border_size.max(3.0);
+                let _ = sess.set_property_string("sub-border-style", "opaque-box");
+                let _ = sess.set_property_f64("sub-border-size", f64::from(pad));
+                let _ = sess.set_property_f64("sub-outline-size", f64::from(pad));
+                let _ = sess.set_property_string("sub-border-color", &back_color);
+                let _ = sess.set_property_string("sub-outline-color", &back_color);
+                let _ = sess.set_property_f64("sub-shadow-offset", 0.0);
+            }
+        }
+    }
 }
 
 fn apply_persisted_prefs_to_session(sess: &MpvRenderSession, inner: &MpvEngineInner) {

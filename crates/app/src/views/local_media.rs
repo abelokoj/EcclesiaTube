@@ -63,8 +63,10 @@ pub(crate) fn local_media_view(store: AppStore) -> impl IntoElement {
 
     scroll().flex_1().child(
         view()
-            .p_5()
-            .gap_4()
+            .px_5()
+            .pt_2()
+            .pb_5()
+            .gap_3()
             // 1. Header Bar
             .child(
                 view()

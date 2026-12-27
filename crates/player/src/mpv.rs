@@ -681,6 +681,51 @@ pub(crate) fn format_glsl_shaders_list(shaders: &[String]) -> String {
         .join(SEP)
 }
 
+/// Default fallback font family passed to `libmpv` `sub-font` when no custom font is chosen.
+///
+/// Uses `"Segoe UI"` on Windows so DirectWrite resolves a crisp system UI sans font immediately
+/// without relying on Fontconfig generic aliases.
+#[must_use]
+pub const fn default_mpv_subtitle_font() -> &'static str {
+    #[cfg(target_os = "windows")]
+    {
+        "Segoe UI"
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        "sans-serif"
+    }
+}
+
+/// Normalizes remote subtitle URLs before handing them to `libmpv` `sub-add`.
+///
+/// YouTube `/api/timedtext` endpoints return proprietary `srv1` XML by default unless a `fmt=`
+/// query parameter is present, which FFmpeg inside `libmpv` cannot decode. Appending `fmt=vtt`
+/// requests standard WebVTT that `libmpv` and `libass` render natively with full Subtitle Studio
+/// styling.
+#[must_use]
+pub fn normalize_mpv_subtitle_url(url: &str) -> String {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let is_http = lower.starts_with("http://") || lower.starts_with("https://");
+    let is_yt_timedtext = is_http && lower.contains("/api/timedtext");
+    if !is_yt_timedtext {
+        return trimmed.to_owned();
+    }
+    let has_fmt = lower.contains("?fmt=") || lower.contains("&fmt=");
+    if has_fmt {
+        return trimmed.to_owned();
+    }
+    if trimmed.contains('?') {
+        format!("{trimmed}&fmt=vtt")
+    } else {
+        format!("{trimmed}?fmt=vtt")
+    }
+}
+
 /// Converts a `#RRGGBB` hex color and `0..=100` opacity percentage into `libmpv`'s `#AARRGGBB`
 /// format (`FF` = opaque, `00` = transparent), defaulting safely to `FFFFFF` if the hex color is
 /// malformed.
@@ -1525,7 +1570,7 @@ impl MpvBackend {
             .as_deref()
             .map(str::trim)
             .filter(|f| !f.is_empty())
-            .unwrap_or("");
+            .unwrap_or_else(default_mpv_subtitle_font);
         let font_size = style.font_size.clamp(16, 96);
         let scale = scale_percent.clamp(50, 300);
         let text_color = format_mpv_argb_hex(&style.text_color_hex, style.text_opacity);
@@ -1548,13 +1593,7 @@ impl MpvBackend {
         let _ = self.set_property_string("sub-bold", if style.bold { "yes" } else { "no" });
         let _ = self.set_property_string("sub-italic", if style.italic { "yes" } else { "no" });
         let _ = self.set_property_string("sub-color", &text_color);
-        let _ = self.set_property_string("sub-border-style", style.border_style.mpv_value());
-        let _ = self.set_property_f64("sub-border-size", f64::from(border_size));
-        let _ = self.set_property_string("sub-border-color", &border_color);
-        let _ = self.set_property_f64("sub-shadow-offset", f64::from(shadow_offset));
-        let _ = self.set_property_string("sub-shadow-color", &shadow_color);
         let _ = self.set_property_f64("sub-blur", f64::from(blur));
-        let _ = self.set_property_string("sub-back-color", &back_color);
         let _ = self.set_property_f64("sub-spacing", f64::from(spacing));
         let _ = self.set_property_string("sub-align-x", style.align_x.mpv_value());
         let _ = self.set_property_string("sub-align-y", style.align_y.mpv_value());
@@ -1572,6 +1611,58 @@ impl MpvBackend {
             "sub-fix-timing",
             if style.fix_timing { "yes" } else { "no" },
         );
+
+        match style.border_style {
+            ecclesia_tube_core::SubtitleBorderStyle::OutlineAndShadow
+                if style.background_opacity == 0 =>
+            {
+                let _ = self.set_property_string("sub-border-style", "outline-and-shadow");
+                let _ = self.set_property_f64("sub-border-size", f64::from(border_size));
+                let _ = self.set_property_f64("sub-outline-size", f64::from(border_size));
+                let _ = self.set_property_string("sub-border-color", &border_color);
+                let _ = self.set_property_string("sub-outline-color", &border_color);
+                let _ = self.set_property_f64("sub-shadow-offset", f64::from(shadow_offset));
+                let _ = self.set_property_string("sub-shadow-color", &shadow_color);
+            }
+            ecclesia_tube_core::SubtitleBorderStyle::OpaqueBox => {
+                let pad = border_size.max(3.0);
+                let _ = self.set_property_string("sub-border-style", "opaque-box");
+                let _ = self.set_property_f64("sub-border-size", f64::from(pad));
+                let _ = self.set_property_f64("sub-outline-size", f64::from(pad));
+                let _ = self.set_property_string("sub-border-color", &back_color);
+                let _ = self.set_property_string("sub-outline-color", &back_color);
+                let _ = self.set_property_f64("sub-shadow-offset", f64::from(shadow_offset));
+                let box_shadow = if shadow_offset > 0.05 && style.shadow_opacity > 0 {
+                    shadow_color.as_str()
+                } else {
+                    "#00000000"
+                };
+                let _ = self.set_property_string("sub-back-color", box_shadow);
+            }
+            ecclesia_tube_core::SubtitleBorderStyle::BackgroundBox
+            | ecclesia_tube_core::SubtitleBorderStyle::OutlineAndShadow => {
+                if self
+                    .set_property_string("sub-border-style", "background-box")
+                    .is_ok()
+                {
+                    let _ = self.set_property_f64("sub-border-size", f64::from(border_size));
+                    let _ = self.set_property_f64("sub-outline-size", f64::from(border_size));
+                    let _ = self.set_property_string("sub-border-color", &border_color);
+                    let _ = self.set_property_string("sub-outline-color", &border_color);
+                    let _ = self
+                        .set_property_f64("sub-shadow-offset", f64::from(shadow_offset.max(3.0)));
+                    let _ = self.set_property_string("sub-back-color", &back_color);
+                } else {
+                    let pad = border_size.max(3.0);
+                    let _ = self.set_property_string("sub-border-style", "opaque-box");
+                    let _ = self.set_property_f64("sub-border-size", f64::from(pad));
+                    let _ = self.set_property_f64("sub-outline-size", f64::from(pad));
+                    let _ = self.set_property_string("sub-border-color", &back_color);
+                    let _ = self.set_property_string("sub-outline-color", &back_color);
+                    let _ = self.set_property_f64("sub-shadow-offset", 0.0);
+                }
+            }
+        }
 
         self.subtitle_style = style.clone();
         Ok(())
@@ -2514,5 +2605,32 @@ mod tests {
         assert_eq!(format_mpv_argb_hex("#33112233", 100), "#FF112233");
         assert_eq!(format_mpv_argb_hex("not-hex", 75), "#BFFFFFFF");
         assert_eq!(format_mpv_argb_hex("", 0), "#00FFFFFF");
+    }
+
+    #[test]
+    fn normalizes_youtube_timedtext_urls_to_webvtt_for_libmpv() {
+        assert_eq!(
+            normalize_mpv_subtitle_url("https://www.youtube.com/api/timedtext?v=abc123&lang=en"),
+            "https://www.youtube.com/api/timedtext?v=abc123&lang=en&fmt=vtt"
+        );
+        assert_eq!(
+            normalize_mpv_subtitle_url(
+                "https://www.youtube.com/api/timedtext?v=abc123&lang=en&fmt=vtt"
+            ),
+            "https://www.youtube.com/api/timedtext?v=abc123&lang=en&fmt=vtt"
+        );
+        assert_eq!(
+            normalize_mpv_subtitle_url("https://www.youtube.com/api/timedtext"),
+            "https://www.youtube.com/api/timedtext?fmt=vtt"
+        );
+        assert_eq!(
+            normalize_mpv_subtitle_url("https://example.invalid/captions/en.srt"),
+            "https://example.invalid/captions/en.srt"
+        );
+        assert_eq!(
+            normalize_mpv_subtitle_url("C:\\captions\\sermon.ass"),
+            "C:\\captions\\sermon.ass"
+        );
+        assert!(!default_mpv_subtitle_font().is_empty());
     }
 }

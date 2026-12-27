@@ -1998,6 +1998,7 @@ impl AppStore {
         self.captions_enabled.set(language_code.is_some());
         if let Some(engine) = self.mpv_engine_arc() {
             let _ = engine.select_caption(language_code.as_deref());
+            self.poll_native_telemetry_once();
         }
         if let Some(ref lang) = language_code
             && let Some(manifest) = self.watch_manifest.get_untracked()
@@ -2037,12 +2038,13 @@ impl AppStore {
             .map(|n| n.to_string_lossy().into_owned())
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| "External".to_owned());
-        if let Some(engine) = self.mpv_engine_arc()
-            && let Err(err) = engine.load_subtitle_url(trimmed, Some(&label))
-        {
-            self.status_toast
-                .set(Some(format!("Subtitle load failed: {err}")));
-            return;
+        if let Some(engine) = self.mpv_engine_arc() {
+            if let Err(err) = engine.load_subtitle_url(trimmed, Some(&label)) {
+                self.status_toast
+                    .set(Some(format!("Subtitle load failed: {err}")));
+                return;
+            }
+            self.poll_native_telemetry_once();
         }
         self.captions_enabled.set(true);
         self.active_caption_lang.set(Some(label.clone()));
@@ -2069,6 +2071,7 @@ impl AppStore {
                     .unwrap_or_else(|| "External".to_owned());
                 if let Some(engine) = this.mpv_engine_arc() {
                     let _ = engine.load_subtitle_url(&path_str, Some(&label));
+                    this.poll_native_telemetry_once();
                 }
                 this.captions_enabled.set(true);
                 this.active_caption_lang.set(Some(label.clone()));

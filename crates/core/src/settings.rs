@@ -782,10 +782,10 @@ impl SubtitleAlignY {
 pub enum SubtitleAssOverride {
     /// Respect author-embedded ASS/SSA styling (`no`).
     No,
-    /// Apply user font/color tweaks while preserving ASS positioning (`yes`, default).
-    #[default]
+    /// Apply user font/color tweaks while preserving ASS positioning (`yes`).
     Yes,
-    /// Force global Subtitle Studio typography, outline, shadow, and colors over ASS scripts (`force`).
+    /// Force global Subtitle Studio typography, outline, shadow, and colors over ASS/WebVTT scripts (`force`, default).
+    #[default]
     Force,
     /// Scale embedded ASS styles with window size (`scale`).
     Scale,
@@ -1057,7 +1057,7 @@ impl Default for SubtitleStyleSettings {
             margin_x: 25,
             margin_y: 22,
             use_margins: true,
-            ass_override: SubtitleAssOverride::Yes,
+            ass_override: SubtitleAssOverride::Force,
             fix_timing: true,
         }
     }

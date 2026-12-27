@@ -51,8 +51,10 @@ pub(crate) fn channel_view(store: AppStore) -> impl IntoElement {
 
     scroll().flex_1().child(
         view()
-            .p_5()
-            .gap_4()
+            .px_5()
+            .pt_2()
+            .pb_5()
+            .gap_3()
             // Top channel banner, avatar, identity, actions, and Overrides panel
             .child(dynamic(move || {
                 let Some(details) = store.active_channel.get() else {

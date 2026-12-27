@@ -1558,13 +1558,15 @@ fn render_appearance_section(store: AppStore, drafts: SettingsDrafts) -> impl In
                 .child(ui_separator())
                 .child(setting_row(
                     "OKLCH Theme Family",
-                    "All 7 themes are CI-verified >= WCAG AA (High Contrast >= AAA).",
+                    "All 9 themes are CI-verified >= WCAG AA (High Contrast >= AAA).",
                     view()
                         .flex_row()
                         .flex_wrap()
                         .gap_1()
                         .child(theme_fam_pill(store, "Studio Light", ThemeFamily::StudioLight))
                         .child(theme_fam_pill(store, "Cinema Dark", ThemeFamily::CinemaDark))
+                        .child(theme_fam_pill(store, "Quiet Light", ThemeFamily::QuietLight))
+                        .child(theme_fam_pill(store, "Quiet Dark", ThemeFamily::QuietDark))
                         .child(theme_fam_pill(store, "OLED Black", ThemeFamily::OledBlack))
                         .child(theme_fam_pill(store, "Warm Paper", ThemeFamily::WarmPaper))
                         .child(theme_fam_pill(store, "Midnight Slate", ThemeFamily::MidnightSlate))
@@ -6832,6 +6834,7 @@ fn render_typography_card(store: AppStore) -> impl IntoElement {
             scroll()
                 .max_h(px(220.0))
                 .rounded_lg()
+                .overflow_hidden()
                 .border_1()
                 .border_color(move || theme().border)
                 .bg(move || theme().background)
@@ -8182,6 +8185,7 @@ fn render_language_picker_card(store: AppStore) -> impl IntoElement {
             scroll()
                 .max_h(px(220.0))
                 .rounded_lg()
+                .overflow_hidden()
                 .border_1()
                 .border_color(move || theme().border)
                 .bg(move || theme().background)
@@ -8820,6 +8824,7 @@ fn render_subtitle_studio_card(store: AppStore) -> impl IntoElement {
                     scroll()
                         .max_h(px(140.0))
                         .rounded_lg()
+                        .overflow_hidden()
                         .border_1()
                         .border_color(move || theme().border)
                         .bg(move || theme().background)
@@ -9172,7 +9177,7 @@ fn render_subtitle_studio_card(store: AppStore) -> impl IntoElement {
                             "Subtitle box opacity",
                             move |v| {
                                 let op = (v.round() as u8).clamp(0, 100);
-                                store.update_subtitle_style(|st| st.background_opacity = op);
+                                store.set_subtitle_background_opacity(op);
                             },
                         ))
                         .child(subtitle_slider_cell(

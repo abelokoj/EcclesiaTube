@@ -44,110 +44,130 @@ fn shortcuts_cheatsheet_modal(store: AppStore) -> impl IntoElement {
                             .w(px(640.0))
                             .max_h(px(560.0))
                             .rounded_xl()
+                            .overflow_hidden()
                             .border_1()
                             .border_color(move || theme().border)
                             .bg(move || theme().popover)
-                            .p_4()
-                            .gap_3()
                             .child(
                                 view()
-                                    .flex_row()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_2()
+                                    .w_full()
+                                    .px_4()
+                                    .pt_4()
+                                    .pb_3()
+                                    .gap_3()
                                     .child(
                                         view()
                                             .flex_row()
                                             .items_center()
+                                            .justify_between()
                                             .gap_2()
-                                            .child(icon_svg(
-                                                IconId::Keyboard,
-                                                palette_fn,
-                                                "primary",
-                                                20.0,
-                                            ))
                                             .child(
-                                                text(move || {
-                                                    store.tr("settings.shortcuts_modal_title")
-                                                })
-                                                .text_base()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(move || theme().popover_foreground),
+                                                view()
+                                                    .flex_1()
+                                                    .min_w(px(0.0))
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .gap_2()
+                                                    .child(icon_svg(
+                                                        IconId::Keyboard,
+                                                        palette_fn,
+                                                        "primary",
+                                                        20.0,
+                                                    ))
+                                                    .child(
+                                                        text(move || {
+                                                            store.tr(
+                                                                "settings.shortcuts_modal_title",
+                                                            )
+                                                        })
+                                                        .flex_1()
+                                                        .min_w(px(0.0))
+                                                        .truncate()
+                                                        .number_of_lines(1u32)
+                                                        .text_base()
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(move || {
+                                                            theme().popover_foreground
+                                                        }),
+                                                    ),
+                                            )
+                                            .child(
+                                                view()
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .gap_2()
+                                                    .flex_shrink_0()
+                                                    .child(ui_pill_toggle(
+                                                        "Standard",
+                                                        move || {
+                                                            if store.settings.with(|s| {
+                                                                s.shortcuts.preset
+                                                                    == ShortcutPreset::DefaultDesktop
+                                                            }) {
+                                                                PillState::Selected
+                                                            } else {
+                                                                PillState::Inactive
+                                                            }
+                                                        },
+                                                        move || {
+                                                            store.set_shortcut_preset(
+                                                                ShortcutPreset::DefaultDesktop,
+                                                            );
+                                                        },
+                                                    ))
+                                                    .child(ui_pill_toggle(
+                                                        "Vim Keymap",
+                                                        move || {
+                                                            if store.settings.with(|s| {
+                                                                s.shortcuts.preset
+                                                                    == ShortcutPreset::VimNavigation
+                                                            }) {
+                                                                PillState::Selected
+                                                            } else {
+                                                                PillState::Inactive
+                                                            }
+                                                        },
+                                                        move || {
+                                                            store.set_shortcut_preset(
+                                                                ShortcutPreset::VimNavigation,
+                                                            );
+                                                        },
+                                                    ))
+                                                    .child(ui_button(
+                                                        "Close (Esc)",
+                                                        ButtonVariant::Ghost,
+                                                        ControlSize::Xs,
+                                                        move || {
+                                                            store.shortcuts_modal_open.set(false)
+                                                        },
+                                                    )),
                                             ),
                                     )
-                                    .child(
-                                        view()
-                                            .flex_row()
-                                            .items_center()
-                                            .gap_2()
-                                            .child(ui_pill_toggle(
-                                                "Standard",
-                                                move || {
-                                                    if store.settings.with(|s| {
-                                                        s.shortcuts.preset
-                                                            == ShortcutPreset::DefaultDesktop
-                                                    }) {
-                                                        PillState::Selected
-                                                    } else {
-                                                        PillState::Inactive
-                                                    }
-                                                },
-                                                move || {
-                                                    store.set_shortcut_preset(
-                                                        ShortcutPreset::DefaultDesktop,
-                                                    );
-                                                },
-                                            ))
-                                            .child(ui_pill_toggle(
-                                                "Vim Keymap",
-                                                move || {
-                                                    if store.settings.with(|s| {
-                                                        s.shortcuts.preset
-                                                            == ShortcutPreset::VimNavigation
-                                                    }) {
-                                                        PillState::Selected
-                                                    } else {
-                                                        PillState::Inactive
-                                                    }
-                                                },
-                                                move || {
-                                                    store.set_shortcut_preset(
-                                                        ShortcutPreset::VimNavigation,
-                                                    );
-                                                },
-                                            ))
-                                            .child(ui_button(
-                                                "Close (Esc)",
-                                                ButtonVariant::Ghost,
-                                                ControlSize::Xs,
-                                                move || store.shortcuts_modal_open.set(false),
-                                            )),
-                                    ),
+                                    .child(dynamic(move || {
+                                        let conflicts = store.shortcut_conflicts.get();
+                                        (!conflicts.is_empty()).then(|| {
+                                            view()
+                                                .px_3()
+                                                .py_2()
+                                                .rounded_md()
+                                                .border_1()
+                                                .border_color(move || theme().destructive)
+                                                .bg(move || theme().card)
+                                                .child(
+                                                    text(format!(
+                                                        "{} shortcut conflict(s) detected; reset or remap in Settings -> Data & About.",
+                                                        conflicts.len()
+                                                    ))
+                                                    .text_xs()
+                                                    .text_color(move || theme().destructive),
+                                                )
+                                        })
+                                    })),
                             )
-                            .child(dynamic(move || {
-                                let conflicts = store.shortcut_conflicts.get();
-                                (!conflicts.is_empty()).then(|| {
-                                    view()
-                                        .px_3()
-                                        .py_2()
-                                        .rounded_md()
-                                        .border_1()
-                                        .border_color(move || theme().destructive)
-                                        .bg(move || theme().card)
-                                        .child(
-                                            text(format!(
-                                                "{} shortcut conflict(s) detected; reset or remap in Settings -> Data & About.",
-                                                conflicts.len()
-                                            ))
-                                            .text_xs()
-                                            .text_color(move || theme().destructive),
-                                        )
-                                })
-                            }))
                             .child(ui_separator())
-                            .child(scroll().flex_1().child(dynamic(move || {
+                            .child(scroll().w_full().flex_1().child(dynamic(move || {
                                 let bindings = store.shortcut_bindings();
-                                let mut col = view().gap_3();
+                                let mut col = view().w_full().pl_4().pr(px(18.0)).py_3().gap_3();
                                 for (title, scope) in [
                                     ("Watch Player & Transport", ShortcutScope::Player),
                                     ("Global Navigation & Workspace", ShortcutScope::Global),
@@ -192,20 +212,26 @@ fn shortcuts_cheatsheet_modal(store: AppStore) -> impl IntoElement {
                             .child(ui_separator())
                             .child(
                                 view()
+                                    .w_full()
+                                    .px_4()
+                                    .py_3()
                                     .flex_row()
                                     .items_center()
                                     .justify_between()
+                                    .gap_2()
                                     .child(
                                         text("Press Shift+? anywhere outside text inputs to toggle this reference.")
+                                            .flex_1()
+                                            .min_w(px(0.0))
                                             .text_xs()
                                             .text_color(move || theme().muted_foreground),
                                     )
-                                    .child(ui_button(
+                                    .child(view().flex_shrink_0().child(ui_button(
                                         "Reset Defaults",
                                         ButtonVariant::Outline,
                                         ControlSize::Xs,
                                         move || store.reset_all_shortcuts(),
-                                    )),
+                                    ))),
                             ),
                     ),
             )
@@ -235,58 +261,72 @@ fn playlist_picker_modal(store: AppStore) -> impl IntoElement {
                             .w(px(420.0))
                             .max_h(px(480.0))
                             .rounded_xl()
+                            .overflow_hidden()
                             .border_1()
                             .border_color(move || theme().border)
                             .bg(move || theme().popover)
-                            .p_4()
-                            .gap_3()
                             .child(
                                 view()
-                                    .flex_row()
-                                    .items_center()
-                                    .justify_between()
+                                    .w_full()
+                                    .px_4()
+                                    .pt_4()
+                                    .pb_3()
+                                    .gap_2()
                                     .child(
-                                        text(move || store.tr("playlist.add_to_picker"))
-                                            .text_base()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(move || theme().popover_foreground),
+                                        view()
+                                            .flex_row()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_2()
+                                            .child(
+                                                text(move || store.tr("playlist.add_to_picker"))
+                                                    .flex_1()
+                                                    .min_w(px(0.0))
+                                                    .truncate()
+                                                    .number_of_lines(1u32)
+                                                    .text_base()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(move || theme().popover_foreground),
+                                            )
+                                            .child(
+                                                button()
+                                                    .accessibility_label("Close playlist picker")
+                                                    .on_press(move || {
+                                                        store.playlist_picker_video.set(None);
+                                                    })
+                                                    .p_1()
+                                                    .rounded_sm()
+                                                    .hover(|s| s.bg(move || theme().accent))
+                                                    .child(icon_svg(
+                                                        IconId::CloseSmall,
+                                                        palette_fn,
+                                                        "muted-foreground",
+                                                        16.0,
+                                                    )),
+                                            ),
                                     )
                                     .child(
-                                        button()
-                                            .accessibility_label("Close playlist picker")
-                                            .on_press(move || {
-                                                store.playlist_picker_video.set(None);
+                                        text(move || {
+                                            store.playlist_picker_video.with(|v| {
+                                                SharedString::from(
+                                                    v.as_ref()
+                                                        .map(|s| s.title.clone())
+                                                        .unwrap_or_default(),
+                                                )
                                             })
-                                            .p_1()
-                                            .rounded_sm()
-                                            .hover(|s| s.bg(move || theme().accent))
-                                            .child(icon_svg(
-                                                IconId::CloseSmall,
-                                                palette_fn,
-                                                "muted-foreground",
-                                                16.0,
-                                            )),
+                                        })
+                                        .text_xs()
+                                        .number_of_lines(2u32)
+                                        .text_color(move || theme().muted_foreground),
                                     ),
                             )
-                            .child(
-                                text(move || {
-                                    store.playlist_picker_video.with(|v| {
-                                        SharedString::from(
-                                            v.as_ref().map(|s| s.title.clone()).unwrap_or_default(),
-                                        )
-                                    })
-                                })
-                                .text_xs()
-                                .number_of_lines(2u32)
-                                .text_color(move || theme().muted_foreground),
-                            )
                             .child(ui_separator())
-                            .child(scroll().max_h(px(260.0)).child(dynamic(move || {
+                            .child(scroll().w_full().max_h(px(260.0)).child(dynamic(move || {
                                 let Some(video) = store.playlist_picker_video.get() else {
                                     return view();
                                 };
                                 let entries_map = store.playlist_entries.get();
-                                let mut col = view().gap_2();
+                                let mut col = view().w_full().pl_4().pr(px(18.0)).py_3().gap_2();
                                 for pl in store.playlists.get() {
                                     let pid = pl.id.clone();
                                     let vid = video.clone();
@@ -331,6 +371,9 @@ fn playlist_picker_modal(store: AppStore) -> impl IntoElement {
                             .child(ui_separator())
                             .child(
                                 view()
+                                    .w_full()
+                                    .px_4()
+                                    .py_3()
                                     .flex_row()
                                     .items_center()
                                     .gap_2()
@@ -376,16 +419,20 @@ fn playlist_merge_modal(store: AppStore) -> impl IntoElement {
                         view()
                             .w(px(470.0))
                             .rounded_xl()
+                            .overflow_hidden()
                             .border_1()
                             .border_color(move || theme().border)
                             .bg(move || theme().popover)
-                            .p_4()
-                            .gap_3()
                             .child(
                                 view()
+                                    .w_full()
+                                    .px_4()
+                                    .pt_4()
+                                    .pb_3()
                                     .flex_row()
                                     .items_center()
                                     .justify_between()
+                                    .gap_2()
                                     .child(
                                         text(move || {
                                             match store.playlist_merge_source.get() {
@@ -403,6 +450,10 @@ fn playlist_merge_modal(store: AppStore) -> impl IntoElement {
                                                 None => SharedString::from("Combine Playlist"),
                                             }
                                         })
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .truncate()
+                                        .number_of_lines(1u32)
                                         .text_base()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(move || theme().popover_foreground),
@@ -424,13 +475,15 @@ fn playlist_merge_modal(store: AppStore) -> impl IntoElement {
                                             )),
                                     ),
                             )
+                            .child(ui_separator())
                             .child(dynamic(move || {
                                 let busy = store.playlist_merge_busy.get();
                                 match store.playlist_merge_source.get() {
                                     Some(PlaylistMergeSource::Remote { summary, entries }) => {
                                         let save_sum = summary.clone();
                                         let save_entries = entries.clone();
-                                        let mut list_col = view().gap_2();
+                                        let mut list_col =
+                                            view().w_full().pl_4().pr(px(18.0)).py_3().gap_2();
                                         for pl in store.playlists.get() {
                                             let target_id = pl.id.clone();
                                             let s = summary.clone();
@@ -471,39 +524,52 @@ fn playlist_merge_modal(store: AppStore) -> impl IntoElement {
                                         }
 
                                         view()
-                                            .gap_3()
+                                            .w_full()
                                             .child(
-                                                text(format!(
-                                                    "Combine \"{}\" into an existing saved playlist (duplicates skipped automatically) or save it as its own playlist.",
-                                                    summary.title
-                                                ))
-                                                .text_xs()
-                                                .text_color(move || theme().muted_foreground),
+                                                view()
+                                                    .w_full()
+                                                    .px_4()
+                                                    .py_3()
+                                                    .gap_3()
+                                                    .child(
+                                                        text(format!(
+                                                            "Combine \"{}\" into an existing saved playlist (duplicates skipped automatically) or save it as its own playlist.",
+                                                            summary.title
+                                                        ))
+                                                        .text_xs()
+                                                        .text_color(move || {
+                                                            theme().muted_foreground
+                                                        }),
+                                                    )
+                                                    .child(ui_button(
+                                                        if busy {
+                                                            "Saving playlist..."
+                                                        } else {
+                                                            "Save as New Local Playlist"
+                                                        },
+                                                        ButtonVariant::Primary,
+                                                        ControlSize::Md,
+                                                        move || {
+                                                            store.save_youtube_playlist_as_local(
+                                                                save_sum.clone(),
+                                                                save_entries.clone(),
+                                                            );
+                                                            store.playlist_merge_source.set(None);
+                                                        },
+                                                    )),
                                             )
-                                            .child(ui_button(
-                                                if busy {
-                                                    "Saving playlist..."
-                                                } else {
-                                                    "Save as New Local Playlist"
-                                                },
-                                                ButtonVariant::Primary,
-                                                ControlSize::Md,
-                                                move || {
-                                                    store.save_youtube_playlist_as_local(
-                                                        save_sum.clone(),
-                                                        save_entries.clone(),
-                                                    );
-                                                    store.playlist_merge_source.set(None);
-                                                },
-                                            ))
                                             .child(ui_separator())
                                             .child(
                                                 text("Or merge into an existing saved playlist:")
+                                                    .px_4()
+                                                    .pt_3()
                                                     .text_xs()
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(move || theme().muted_foreground),
                                             )
-                                            .child(scroll().max_h(px(230.0)).child(list_col))
+                                            .child(
+                                                scroll().w_full().max_h(px(230.0)).child(list_col),
+                                            )
                                             .into_element()
                                     }
                                     Some(PlaylistMergeSource::IntoTarget {
@@ -512,7 +578,8 @@ fn playlist_merge_modal(store: AppStore) -> impl IntoElement {
                                     }) => {
                                         let url_target = target_id.clone();
                                         let url_submit_target = target_id.clone();
-                                        let mut other_col = view().gap_2();
+                                        let mut other_col =
+                                            view().w_full().pl_4().pr(px(18.0)).py_3().gap_2();
                                         let mut other_count = 0usize;
                                         for pl in store.playlists.get() {
                                             if pl.id == target_id {
@@ -555,72 +622,88 @@ fn playlist_merge_modal(store: AppStore) -> impl IntoElement {
                                         }
 
                                         view()
-                                            .gap_3()
-                                            .child(
-                                                text(format!(
-                                                    "Merge another saved playlist or any YouTube playlist URL/ID into \"{target_title}\"."
-                                                ))
-                                                .text_xs()
-                                                .text_color(move || theme().muted_foreground),
-                                            )
-                                            .child(
-                                                text("Add YouTube Playlist by URL or ID:")
-                                                    .text_xs()
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(move || theme().popover_foreground),
-                                            )
+                                            .w_full()
                                             .child(
                                                 view()
-                                                    .flex_row()
-                                                    .items_center()
-                                                    .gap_2()
+                                                    .w_full()
+                                                    .px_4()
+                                                    .py_3()
+                                                    .gap_3()
                                                     .child(
-                                                        ui_input(
-                                                            store.playlist_merge_url_draft,
-                                                            "Paste YouTube playlist URL (?list=...) or ID..."
-                                                                .to_owned(),
-                                                            move |raw| {
-                                                                store.merge_youtube_playlist_url_into(
-                                                                    raw.to_owned(),
-                                                                    url_submit_target.clone(),
-                                                                );
-                                                            },
-                                                        )
-                                                        .flex_1(),
+                                                        text(format!(
+                                                            "Merge another saved playlist or any YouTube playlist URL/ID into \"{target_title}\"."
+                                                        ))
+                                                        .text_xs()
+                                                        .text_color(move || {
+                                                            theme().muted_foreground
+                                                        }),
                                                     )
-                                                    .child(ui_button(
-                                                        if busy {
-                                                            "Fetching..."
-                                                        } else {
-                                                            "Fetch & Combine"
-                                                        },
-                                                        ButtonVariant::Primary,
-                                                        ControlSize::Sm,
-                                                        move || {
-                                                            let raw = store
-                                                                .playlist_merge_url_draft
-                                                                .get_untracked();
-                                                            store.merge_youtube_playlist_url_into(
-                                                                raw,
-                                                                url_target.clone(),
-                                                            );
-                                                        },
-                                                    )),
+                                                    .child(
+                                                        text("Add YouTube Playlist by URL or ID:")
+                                                            .text_xs()
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(move || {
+                                                                theme().popover_foreground
+                                                            }),
+                                                    )
+                                                    .child(
+                                                        view()
+                                                            .flex_row()
+                                                            .items_center()
+                                                            .gap_2()
+                                                            .child(
+                                                                ui_input(
+                                                                    store.playlist_merge_url_draft,
+                                                                    "Paste YouTube playlist URL (?list=...) or ID..."
+                                                                        .to_owned(),
+                                                                    move |raw| {
+                                                                        store.merge_youtube_playlist_url_into(
+                                                                            raw.to_owned(),
+                                                                            url_submit_target.clone(),
+                                                                        );
+                                                                    },
+                                                                )
+                                                                .flex_1(),
+                                                            )
+                                                            .child(ui_button(
+                                                                if busy {
+                                                                    "Fetching..."
+                                                                } else {
+                                                                    "Fetch & Combine"
+                                                                },
+                                                                ButtonVariant::Primary,
+                                                                ControlSize::Sm,
+                                                                move || {
+                                                                    let raw = store
+                                                                        .playlist_merge_url_draft
+                                                                        .get_untracked();
+                                                                    store.merge_youtube_playlist_url_into(
+                                                                        raw,
+                                                                        url_target.clone(),
+                                                                    );
+                                                                },
+                                                            )),
+                                                    ),
                                             )
                                             .child(ui_separator())
                                             .child(
                                                 text("Or combine another saved playlist:")
+                                                    .px_4()
+                                                    .pt_3()
                                                     .text_xs()
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(move || theme().popover_foreground),
                                             )
                                             .child(if other_count == 0 {
                                                 text("Create or save another playlist first to merge local playlists.")
+                                                    .px_4()
+                                                    .py_3()
                                                     .text_xs()
                                                     .text_color(move || theme().muted_foreground)
                                                     .into_element()
                                             } else {
                                                 scroll()
+                                                    .w_full()
                                                     .max_h(px(210.0))
                                                     .child(other_col)
                                                     .into_element()

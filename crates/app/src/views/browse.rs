@@ -112,8 +112,10 @@ pub(crate) fn subscriptions_view(store: AppStore) -> impl IntoElement {
 
     scroll().flex_1().child(
         view()
-            .p_5()
-            .gap_4()
+            .px_5()
+            .pt_2()
+            .pb_5()
+            .gap_3()
             .child(
                 view()
                     .flex_row()
@@ -832,8 +834,10 @@ pub(crate) fn channels_view(store: AppStore) -> impl IntoElement {
 
     scroll().flex_1().child(
         view()
-            .p_5()
-            .gap_4()
+            .px_5()
+            .pt_2()
+            .pb_5()
+            .gap_3()
             .child(ui_section_header(
                 move || store.tr("nav.channels"),
                 Some(SharedString::from(
@@ -1481,8 +1485,10 @@ pub(crate) fn explore_view(store: AppStore) -> impl IntoElement {
 
     scroll().flex_1().child(
         view()
-            .p_5()
-            .gap_4()
+            .px_5()
+            .pt_2()
+            .pb_5()
+            .gap_3()
             .child(
                 view()
                     .flex_row()
@@ -1667,8 +1673,10 @@ pub(crate) fn search_results_view(store: AppStore) -> impl IntoElement {
 
     scroll().flex_1().child(
         view()
-            .p_5()
-            .gap_4()
+            .px_5()
+            .pt_2()
+            .pb_5()
+            .gap_3()
             .child(
                 view()
                     .flex_row()
@@ -2125,8 +2133,10 @@ pub(crate) fn hashtag_view(store: AppStore) -> impl IntoElement {
 
     scroll().flex_1().child(
         view()
-            .p_5()
-            .gap_4()
+            .px_5()
+            .pt_2()
+            .pb_5()
+            .gap_3()
             .child(
                 view()
                     .flex_row()
@@ -2543,12 +2553,17 @@ fn render_cinema_modern_video_card(
                         )
                         .child(
                             view()
+                                .w_full()
+                                .min_w(px(0.0))
                                 .flex_row()
                                 .flex_wrap()
                                 .items_center()
                                 .gap_2()
                                 .child((!hide_uploader).then(|| {
                                     button()
+                                        .max_w_full()
+                                        .min_w(px(0.0))
+                                        .overflow_hidden()
                                         .on_press(move || {
                                             store.open_channel(
                                                 cid_name.clone(),
@@ -2559,6 +2574,8 @@ fn render_cinema_modern_video_card(
                                         .hover(|s| s.bg(move || theme().accent))
                                         .child(
                                             text(channel_label)
+                                                .w_full()
+                                                .truncate()
                                                 .text_xs()
                                                 .number_of_lines(1u32)
                                                 .text_color(move || theme().muted_foreground),
@@ -2566,6 +2583,7 @@ fn render_cinema_modern_video_card(
                                 }))
                                 .child(views_text.map(|v| {
                                     text(v)
+                                        .flex_shrink_0()
                                         .text_xs()
                                         .tabular_nums()
                                         .text_color(move || theme().muted_foreground)
